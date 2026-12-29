@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Занги овозӣ TJ</string>
     <string name="shortcut_listen">Занг бо овоз</string>
+    <string name="cancel">Бекор</string>
 </resources>

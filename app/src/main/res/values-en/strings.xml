@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Voice Call TJ</string>
     <string name="shortcut_listen">Call by voice</string>
+    <string name="cancel">Cancel</string>
 </resources>

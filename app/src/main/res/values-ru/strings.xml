@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Голосовой вызов TJ</string>
     <string name="shortcut_listen">Позвонить голосом</string>
+    <string name="cancel">Отмена</string>
 </resources>

@@ -26,7 +26,7 @@ object TtsHelper {
         appContext = context.applicationContext
     }
 
-    fun speak(text: String, delayMs: Long = 0L, force: Boolean = false) {
+    fun speak(text: String, delayMs: Long = 0L, interrupt: Boolean = true, force: Boolean = false) {
         if (!::appContext.isInitialized || text.isBlank()) return
         if (!force && !PrefsStore.settings.value.ttsAnnouncements) return
         val run = {

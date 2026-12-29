@@ -6,7 +6,7 @@
         <item name="android:navigationBarColor">#FF0F172A</item>
     </style>
 
-    <style name="Theme.VoiceCallTJ.Transparent" parent="android:Theme.DeviceDefault.Translucent.NoTitleBar">
+    <style name="Theme.VoiceCallTJ.Transparent" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
