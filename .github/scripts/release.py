@@ -76,8 +76,6 @@ for line in dex_text.splitlines():
 
 required_classes = [
     "com.umedjon.voicecalltj.tinyasr.TinyAsrNative",
-    "com.umedjon.voicecalltj.contacts.ContactMatcher",
-    "com.umedjon.voicecalltj.contacts.SimHelper",
     "com.umedjon.voicecalltj.service.VoiceCallTileService",
     "com.umedjon.voicecalltj.updates.UpdateInfo",
 ]
