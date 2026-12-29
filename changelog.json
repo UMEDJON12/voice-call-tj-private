@@ -1,0 +1,5 @@
+{
+  "ru": "Первый релиз «Голосовой вызов TJ» 1.0.0: полностью офлайн-распознавание имён (TinyASR TG + RU/EN + Silero VAD), двойной прогон моделей с фонетическим и транслит-поиском, избранные контакты с голосовыми псевдонимами и поиск по всей книге контактов, поиск по последним 4 цифрам, выбор SIM 1 / SIM 2, интерфейс на русском и таджикском, доступность для Jieshuo+ и TalkBack, встроенные автообновления.",
+  "tg": "Нашри аввалини «Занги овозӣ TJ» 1.0.0: шинохти комилан офлайни номҳо (TinyASR TG + RU/EN + Silero VAD), ҷустуҷӯи дукаратаи моделҳо бо муқоисаи фонетикӣ ва транслит, тамосҳои дӯстдошта бо лақабҳои овозӣ ва тамоми дафтари тамосҳо, ҷустуҷӯ бо 4 рақами охир, интихоби SIM 1 / SIM 2, интерфейс бо забони тоҷикӣ ва русӣ, мутобиқат бо Jieshuo+ ва TalkBack, навсозиҳои худкор.",
+  "en": "First release of Voice Call TJ 1.0.0: fully offline contact name recognition (TinyASR TG + RU/EN + Silero VAD), dual-model phonetic and transliteration matching, favorites with voice aliases plus full phonebook search, last-4-digits search, SIM 1 / SIM 2 selection, Russian and Tajik UI, Jieshuo+/TalkBack accessibility, and built-in auto-updates."
+}

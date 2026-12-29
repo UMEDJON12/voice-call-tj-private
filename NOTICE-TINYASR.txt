@@ -1,0 +1,5 @@
+TinyASR: https://github.com/dkaraush/tinyasr
+Pinned revision: 39021c5372df3d311c9968583c60331e03ab097b
+License: GPL-3.0-or-later
+Models (downloaded from official Hugging Face repo): https://huggingface.co/TelegramMessenger/TinyASR
+Silero VAD: MIT License (https://github.com/snakers4/silero-vad)

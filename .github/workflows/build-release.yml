@@ -1,0 +1,369 @@
+name: Voice Call TJ release
+on:
+  workflow_dispatch:
+    inputs:
+      publish_private_release:
+        type: boolean
+        default: true
+      create_public_draft:
+        type: boolean
+        default: true
+      archive_release_tag:
+        description: 'Optional private release tag to retry only Telegram upload without rebuilding'
+        type: string
+        default: ''
+      archive_run_id:
+        description: 'Optional original successful Run ID for Telegram link caption'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: voice-call-tj-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'UMEDJON12/voice-call-tj-private'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VAULT: UMEDJON12/umedjon-private-backups
+      UPDATES: UMEDJON12/voice-call-tj-updates
+      TINYASR_REV: 39021c5372df3d311c9968583c60331e03ab097b
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        if: inputs.archive_release_tag == ''
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Setup Rust stable for ARM64 Android
+        if: inputs.archive_release_tag == ''
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+          rustc --version
+      - uses: actions/cache@v6
+        if: inputs.archive_release_tag == ''
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust-jni/target
+          key: voicecall-tinyasr-rust-${{ runner.os }}-${{ env.TINYASR_REV }}-${{ hashFiles('rust-jni/Cargo.toml', 'rust-jni/src/**') }}
+          restore-keys: |
+            voicecall-tinyasr-rust-${{ runner.os }}-${{ env.TINYASR_REV }}-
+      - uses: actions/cache@v6
+        if: inputs.archive_release_tag == ''
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: voicecalltj-gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            voicecalltj-gradle-${{ runner.os }}-
+      - uses: gradle/actions/setup-gradle@v6
+        if: inputs.archive_release_tag == ''
+        with:
+          cache-read-only: false
+      - name: Prepare Android SDK, NDK and version
+        if: inputs.archive_release_tag == ''
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" >/dev/null
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          version=$(awk -F'"' '/versionName =/ { print $2 }' app/build.gradle.kts)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          {
+            echo "NDK_DIR=$NDK_DIR"
+            echo "BT=$ANDROID_HOME/build-tools/36.0.0"
+            echo "VERSION=$version"
+            echo "APK=VoiceCallTJ-$version.apk"
+            echo "TAG=voice-call-tj-$version-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "SOURCE_DIR=$RUNNER_TEMP/secure"
+          } >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+      - name: Build native TinyASR JNI (arm64-v8a)
+        if: inputs.archive_release_tag == ''
+        run: |
+          set -euo pipefail
+          rm -rf rust-jni/tinyasr
+          git clone https://github.com/dkaraush/tinyasr.git rust-jni/tinyasr
+          git -C rust-jni/tinyasr checkout --detach "$TINYASR_REV"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--no-undefined"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          cargo build --manifest-path rust-jni/Cargo.toml --release --target aarch64-linux-android
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp rust-jni/target/aarch64-linux-android/release/libtinyasr_jni.so app/src/main/jniLibs/arm64-v8a/libtinyasr_jni.so
+          READELF="$TOOLCHAIN/llvm-readelf"
+          if [ ! -x "$READELF" ]; then
+            READELF="$(command -v readelf)"
+          fi
+          LLVM_NM="$TOOLCHAIN/llvm-nm"
+          if [ ! -x "$LLVM_NM" ]; then
+            LLVM_NM="$(command -v nm)"
+          fi
+          export READELF LLVM_NM NDK_DIR
+          python3 - <<'PY'
+          import os, re, shutil, subprocess, sys
+          from pathlib import Path
+
+          readelf = os.environ["READELF"]
+          llvm_nm = os.environ["LLVM_NM"]
+          jni_dir = Path("app/src/main/jniLibs/arm64-v8a")
+          so_path = jni_dir / "libtinyasr_jni.so"
+          ndk_dir = Path(os.environ["NDK_DIR"])
+
+          def check_align(path: Path):
+              out = subprocess.check_output([readelf, "-lW", str(path)], text=True)
+              loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+              if not loads:
+                  sys.exit(f"No LOAD segments found in {path}")
+              for line in loads:
+                  tokens = line.split()
+                  align_tok = tokens[-1]
+                  align = int(align_tok, 16) if align_tok.startswith("0x") else int(align_tok)
+                  if align < 0x4000:
+                      sys.exit(f"ERROR: {path.name} LOAD segment alignment {hex(align)} < 0x4000 (16 KB)")
+              print(f"OK: all {len(loads)} LOAD segments in {path.name} aligned >= 0x4000")
+
+          def check_needed(path: Path):
+              out = subprocess.check_output([readelf, "-d", str(path)], text=True)
+              needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", out)
+              system_libs = {
+                  "liblog.so", "libdl.so", "libm.so", "libc.so", "libandroid.so",
+                  "libz.so", "libjnigraphics.so", "libOpenSLES.so", "libaaudio.so",
+                  "libneuralnetworks.so", "libvulkan.so", "libEGL.so",
+              }
+              for lib in needed:
+                  if lib == "libc++_shared.so":
+                      cands = list(ndk_dir.glob("toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"))
+                      if not cands:
+                          sys.exit("ERROR: libc++_shared.so needed but not found in NDK")
+                      dst = jni_dir / "libc++_shared.so"
+                      shutil.copy2(cands[0], dst)
+                      check_align(dst)
+                  elif lib not in system_libs and not lib.startswith("libGLESv"):
+                      sys.exit(f"ERROR: unexpected non-system NEEDED library: {lib}")
+
+          def check_symbols(path: Path):
+              und_out = subprocess.check_output([llvm_nm, "-uD", str(path)], text=True)
+              bad = [
+                  line.strip() for line in und_out.splitlines()
+                  if re.search(r"\b(tinyasr_|tinylid_)", line)
+              ]
+              if bad:
+                  sys.exit(f"ERROR: found {len(bad)} undefined tinyasr_/tinylid_ symbols in {path.name}")
+              def_out = subprocess.check_output([llvm_nm, "-D", str(path)], text=True)
+              expected_jni = [
+                  "version", "loadModel", "freeModel", "modelLangs",
+                  "loadLid", "freeLid", "detectLanguage",
+                  "createSession", "pushSession", "finishSession", "freeSession",
+                  "transcribeFile",
+              ]
+              prefix = "Java_com_umedjon_voicecalltj_tinyasr_TinyAsrNative_"
+              exported = set()
+              for line in def_out.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 3 and parts[1] in ("T", "W") and parts[2].startswith(prefix):
+                      exported.add(parts[2])
+              missing = [fn for fn in expected_jni if f"{prefix}{fn}" not in exported]
+              if missing:
+                  sys.exit(f"ERROR: missing JNI exports: {missing}")
+              print(f"OK: all {len(expected_jni)} JNI functions exported")
+
+          check_align(so_path)
+          check_needed(so_path)
+          check_symbols(so_path)
+          PY
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+      - name: Download TinyASR bundled assets (VAD, TG, EN-RU-UK)
+        if: inputs.archive_release_tag == ''
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/tinyasr
+          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+          curl -fL --retry 3 --retry-delay 2 "$BASE/silero_vad.onnx.gz" | gunzip -c > "app/src/main/assets/tinyasr/silero_vad.onnx"
+          for f in tg.tzf en-ru-uk.tzf; do
+            curl -fL --retry 3 --retry-delay 2 -o "app/src/main/assets/tinyasr/$f.gzip" "$BASE/$f.gz"
+          done
+          check_min() {
+            local file="$1" min="$2"
+            local sz
+            sz=$(stat -c%s "$file")
+            echo "$file: $sz bytes (min $min)"
+            if [ "$sz" -lt "$min" ]; then
+              echo "::error::$file is too small ($sz < $min)"
+              exit 1
+            fi
+          }
+          check_min app/src/main/assets/tinyasr/silero_vad.onnx 1500000
+          check_min app/src/main/assets/tinyasr/tg.tzf.gzip 30000000
+          check_min app/src/main/assets/tinyasr/en-ru-uk.tzf.gzip 30000000
+          ls -lh app/src/main/assets/tinyasr/
+      - name: Unit tests
+        if: inputs.archive_release_tag == ''
+        run: ./gradlew --build-cache testDebugUnitTest
+      - name: Signed release with R8
+        if: inputs.archive_release_tag == ''
+        env:
+          P12: ${{ secrets.SIGNING_P12_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_PATH: ${{ runner.temp }}/secure/release.p12
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$SOURCE_DIR"
+          printf '%s' "$P12" | base64 -d > "$SIGNING_PATH"
+          printf '%s' "$SIGNING_PASSWORD" > "$SOURCE_DIR/password"
+          unset P12
+          ./gradlew --build-cache assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+      - name: Verify signature and Post-R8
+        if: inputs.archive_release_tag == ''
+        run: |
+          set -euo pipefail
+          "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/cert"
+          echo "=== zipalign -c -P 16 -v 4 ==="
+          "$BT/zipalign" -c -P 16 -v 4 "$APK" > "$RUNNER_TEMP/zipalign.txt"
+          grep -E "\.so|Verification" "$RUNNER_TEMP/zipalign.txt" || true
+          tail -n 5 "$RUNNER_TEMP/zipalign.txt"
+          echo "==============================="
+          "$BT/aapt2" dump badging "$APK" > "$RUNNER_TEMP/info"
+          head -n 1 "$RUNNER_TEMP/info"
+          "$BT/aapt2" dump resources "$APK" > "$RUNNER_TEMP/resources.txt"
+          APKANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          "$APKANALYZER" manifest print "$APK" > "$RUNNER_TEMP/manifest.xml"
+          "$APKANALYZER" dex packages --defined-only "$APK" > "$RUNNER_TEMP/dex-packages.txt"
+          echo "=== dexdump manifest component constructors ==="
+          rm -rf "$RUNNER_TEMP/dex" "$RUNNER_TEMP/dexdump.txt" && mkdir -p "$RUNNER_TEMP/dex"
+          unzip -q "$APK" "classes*.dex" -d "$RUNNER_TEMP/dex"
+          for d in "$RUNNER_TEMP/dex"/classes*.dex; do
+            "$BT/dexdump" "$d" | grep -E "^\s*Class descriptor|^\s*name\s*:\s*'<init>'" >> "$RUNNER_TEMP/dexdump.txt"
+          done
+          python3 - "$RUNNER_TEMP/manifest.xml" "$RUNNER_TEMP/dexdump.txt" <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+          android = "{http://schemas.android.com/apk/res/android}"
+          manifest = ET.parse(Path(sys.argv[1])).getroot()
+          pkg = manifest.attrib["package"]
+          app = manifest.find("application")
+          components = []
+          for tag in ("activity", "service", "receiver", "provider"):
+              for el in app.findall(tag):
+                  name = el.attrib.get(android + "name", "")
+                  if name.startswith("."):
+                      name = pkg + name
+                  elif "." not in name:
+                      name = pkg + "." + name
+                  if name.startswith(pkg + ".") or name == "androidx.core.content.FileProvider":
+                      components.append((tag, name))
+          lines = Path(sys.argv[2]).read_text(errors="replace").splitlines()
+          class_inits = {}
+          cur = None
+          for line in lines:
+              m = re.search(r"Class descriptor\s*:\s*'([^']+)'", line)
+              if m:
+                  cur = m.group(1)
+                  class_inits.setdefault(cur, False)
+              elif cur and "'<init>'" in line:
+                  class_inits[cur] = True
+          for tag, cls in components:
+              desc = "L" + cls.replace(".", "/") + ";"
+              if desc not in class_inits:
+                  print(f"MISSING CLASS: {tag} {cls}")
+                  sys.exit(1)
+              has_init = class_inits[desc]
+              print(f"OK [{tag}] {cls} (<init>: {has_init})")
+              if not has_init:
+                  sys.exit(f"MISSING <init> for {cls}")
+          PY
+          echo "=== TinyASR assets in APK ==="
+          unzip -l "$APK" | grep tinyasr || true
+          python3 .github/scripts/release.py "$APK" "$RUNNER_TEMP/info" "$RUNNER_TEMP/cert" "$VERSION" "$RUNNER_TEMP/resources.txt" "$RUNNER_TEMP/dex-packages.txt"
+      - name: Archive source and signing identity in verified private repository
+        if: inputs.archive_release_tag == '' && inputs.publish_private_release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_BACKUP_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$VAULT" --jq '.visibility')" = private
+          zip="$SOURCE_DIR/VoiceCallTJ-$VERSION-Full-Source-PRIVATE.zip"
+          git archive --format=zip HEAD -o "$zip"
+          (cd "$SOURCE_DIR" && zip -q "$zip" release.p12 password)
+          test "$(gh api "repos/$VAULT" --jq '.private')" = true
+          gh release create "$TAG" -R "$VAULT" --title "Голосовой вызов TJ $VERSION" --notes "$GITHUB_SHA" "$APK" "$zip" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$VAULT/releases/download/$TAG/$(basename "$zip")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download existing private release for Telegram retry
+        if: inputs.archive_release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_BACKUP_TOKEN }}
+          RETRY_TAG: ${{ inputs.archive_release_tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$VAULT" --jq '.visibility')" = private
+          SOURCE_DIR="$RUNNER_TEMP/secure"
+          APK_DIR="$RUNNER_TEMP/apk"
+          mkdir -p "$SOURCE_DIR" "$APK_DIR"
+          gh release download "$RETRY_TAG" -R "$VAULT" -p "*.apk" -D "$APK_DIR"
+          gh release download "$RETRY_TAG" -R "$VAULT" -p "*-Full-Source-PRIVATE.zip" -D "$SOURCE_DIR"
+          APK=$(find "$APK_DIR" -maxdepth 1 -name '*.apk' -print -quit)
+          echo "VERIFIED_APK=$APK" >> "$GITHUB_ENV"
+          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
+          ls -lh "$APK_DIR" "$SOURCE_DIR"
+      - name: Install isolated Telegram dependencies
+        if: inputs.publish_private_release || inputs.archive_release_tag != ''
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -I -m venv "$RUNNER_TEMP/tg"
+          "$RUNNER_TEMP/tg/bin/python" -I -m pip install -q --no-cache-dir --require-hashes -r .github/scripts/archive.txt
+          "$RUNNER_TEMP/tg/bin/python" -I -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /dev/stdin <<'FAST' || echo "Using Telethon without cryptg"
+          cryptg==0.6.1 --hash=sha256:ec79ef69eda694c7e71a3ffef91a0cc353099ec14cee5c3038567c4ae313d634 --hash=sha256:ed1b548f31987a6069dd70e25468bff2dd2fd1bb7bcbc94bdc4d7d5ac8131c67
+          FAST
+      - name: Send to private Telegram forum
+        if: inputs.publish_private_release || inputs.archive_release_tag != ''
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          ORIGINAL_RUN: ${{ inputs.archive_run_id }}
+          APP_NAME: Голосовой вызов TJ
+          VERIFIED_APK: ${{ env.VERIFIED_APK || env.APK }}
+          TG_ARCHIVE_API_ID: ${{ secrets.TG_ARCHIVE_API_ID }}
+          TG_ARCHIVE_API_HASH: ${{ secrets.TG_ARCHIVE_API_HASH }}
+          TG_ARCHIVE_SESSION: ${{ secrets.TG_ARCHIVE_SESSION }}
+          TG_ARCHIVE_CHAT_ID: ${{ secrets.TG_ARCHIVE_CHAT_ID }}
+          TG_ARCHIVE_TOPIC_ID: ${{ secrets.TG_ARCHIVE_TOPIC_ID }}
+        run: '"$RUNNER_TEMP/tg/bin/python" -I .github/scripts/archive_telegram.py'
+      - name: Remove signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/secure" "$RUNNER_TEMP/apk" "$RUNNER_TEMP/tg"
+      - name: Draft only in updates repository
+        if: inputs.archive_release_tag == '' && inputs.create_public_draft
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$UPDATES" --jq '.visibility')" = public
+          gh release create "v$VERSION" -R "$UPDATES" --draft --title "Голосовой вызов TJ $VERSION" \
+            --notes "$(jq -r '.changelogs.ru, .changelogs.tg, .changelogs.en' update.json)" "$APK" update.json >> "$GITHUB_STEP_SUMMARY"

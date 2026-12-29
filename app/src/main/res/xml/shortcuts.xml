@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutId="quick_voice_call"
+        android:shortcutLongLabel="@string/shortcut_listen"
+        android:shortcutShortLabel="@string/shortcut_listen">
+        <intent
+            android:action="com.umedjon.voicecalltj.action.QUICK_VOICE_CALL"
+            android:targetClass="com.umedjon.voicecalltj.MainActivity"
+            android:targetPackage="com.umedjon.voicecalltj">
+            <extra
+                android:name="auto_listen"
+                android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>
