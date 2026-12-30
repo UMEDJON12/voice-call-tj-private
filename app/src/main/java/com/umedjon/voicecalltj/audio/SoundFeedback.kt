@@ -58,7 +58,7 @@ object SoundFeedback {
         val harmonic: Double = 0.14,
     )
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val generation = AtomicLong(0L)
     @Volatile private var appContext: Context? = null
     @Volatile private var activeTrack: AudioTrack? = null
