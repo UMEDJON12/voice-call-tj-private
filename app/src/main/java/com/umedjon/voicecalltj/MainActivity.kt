@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
@@ -47,6 +51,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +63,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -95,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.umedjon.voicecalltj.audio.SoundFeedback
 import com.umedjon.voicecalltj.audio.VoiceRecorder
 import com.umedjon.voicecalltj.contacts.ContactMatcher
 import com.umedjon.voicecalltj.contacts.ContactsRepository
@@ -113,6 +120,7 @@ import com.umedjon.voicecalltj.data.stringsFor
 import com.umedjon.voicecalltj.tinyasr.TinyAsrEngine
 import com.umedjon.voicecalltj.tinyasr.TinyAsrModels
 import com.umedjon.voicecalltj.updates.AppUpdates
+import com.umedjon.voicecalltj.updates.PublicUpdateFiles
 import com.umedjon.voicecalltj.util.TtsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -158,11 +166,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         PrefsStore.init(this)
         TtsHelper.init(this)
+        SoundFeedback.init(this)
         refreshPermissionsAndData()
         if (shouldAutoListen(intent) || PrefsStore.settings.value.autoListenOnStart) {
             pendingAutoListen.value = true
         }
-        AppUpdates.check(this, manual = false)
 
         setContent {
             MaterialTheme(colorScheme = VoiceCallTheme) {
@@ -194,7 +202,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppUpdates.resumed(this)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == AppUpdates.NOTIF_PERMISSION) AppUpdates.notificationPermissionResult(this)
+        if (requestCode == AppUpdates.STORAGE_PERMISSION) AppUpdates.storagePermissionResult(this)
+    }
+
     override fun onDestroy() {
+        AppUpdates.setSuppressAutoOffer { false }
         recorder.stop()
         AppUpdates.detach(this)
         super.onDestroy()
@@ -226,16 +252,13 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun requestAllPermissions() {
-        val list = mutableListOf(
+        val list = arrayOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
         )
-        if (Build.VERSION.SDK_INT >= 33) {
-            list.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        permLauncher.launch(list.toTypedArray())
+        permLauncher.launch(list)
     }
 }
 
@@ -271,6 +294,11 @@ private fun VoiceCallScreen(
     var editingFavorite by remember { mutableStateOf<FavoriteContact?>(null) }
     var showFavoriteDialog by remember { mutableStateOf(false) }
     var showPhonebookPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listenPhase) {
+        val busy = listenPhase != ListenPhase.IDLE
+        AppUpdates.setSuppressAutoOffer { busy }
+    }
 
     fun initiateCall(match: ContactMatch) {
         val chosen = when {
@@ -340,6 +368,7 @@ private fun VoiceCallScreen(
             listenPhase = ListenPhase.LISTENING
             TtsHelper.vibrate(45L)
             TtsHelper.speak(s.listening)
+            SoundFeedback.playStartAndWait()
 
             val recorded = recorder.recordUtterance(
                 autoStopOnSilence = settings.autoStopOnSilence,
@@ -349,11 +378,13 @@ private fun VoiceCallScreen(
             if (!recorded.hadSpeech || recorded.pcm.size < 3_200) {
                 listenPhase = ListenPhase.IDLE
                 statusBanner = s.noSpeechDetected
+                SoundFeedback.playNoSpeech()
                 TtsHelper.speak(s.noSpeechDetected)
                 return@launch
             }
 
             listenPhase = ListenPhase.RECOGNIZING
+            SoundFeedback.playStop()
             TtsHelper.vibrate(30L)
             val ready = withContext(Dispatchers.IO) { TinyAsrModels.ensureBundledExtracted() }
             if (!ready) {
@@ -385,6 +416,7 @@ private fun VoiceCallScreen(
             if (queries.isEmpty()) {
                 matches = emptyList()
                 statusBanner = s.noSpeechDetected
+                SoundFeedback.playNoSpeech()
                 TtsHelper.speak(s.noSpeechDetected)
                 return@launch
             }
@@ -399,10 +431,12 @@ private fun VoiceCallScreen(
             matches = found
             if (found.isEmpty()) {
                 statusBanner = s.noMatches
+                SoundFeedback.playNotFound()
                 TtsHelper.speak(s.noMatches)
             } else {
                 statusBanner = ""
                 TtsHelper.vibrate(60L)
+                SoundFeedback.playFound()
                 TtsHelper.speak(s.foundAnnounce(found.first().name, found.size))
             }
         }
@@ -546,6 +580,7 @@ private fun VoiceCallScreen(
                 )
 
                 2 -> SettingsTab(
+                    activity = activity,
                     s = s,
                     modelsStatus = modelsState.statusText,
                     modelsReady = modelsState.ready,
@@ -1103,8 +1138,10 @@ private fun FavoritesTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsTab(
+    activity: MainActivity,
     s: UiStrings,
     modelsStatus: String,
     modelsReady: Boolean,
@@ -1116,6 +1153,11 @@ private fun SettingsTab(
     onRequestPermissions: () -> Unit,
 ) {
     val settings by PrefsStore.settings.collectAsState()
+    val autoCheckUpdates by AppUpdates.autoCheckEnabled.collectAsState()
+    val downloadingUpdate by AppUpdates.activeDownloadUi.collectAsState()
+    val downloadPercent by AppUpdates.downloadPercentUi.collectAsState()
+    val updateStatusText by AppUpdates.uiStatusText.collectAsState()
+    val hasPendingUpdate by AppUpdates.hasPendingUpdate.collectAsState()
 
     Column(
         modifier = Modifier
@@ -1220,6 +1262,50 @@ private fun SettingsTab(
         // Accessibility
         SectionCard(title = s.accessibilitySection) {
             SwitchRow(
+                label = s.soundEffectsLabel,
+                subtitle = s.soundEffectsHint,
+                checked = settings.soundEffectsEnabled,
+                onChange = { v -> PrefsStore.updateSettings { it.copy(soundEffectsEnabled = v) } },
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color(0xFF5EEAD4), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.soundTestTitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            }
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = { SoundFeedback.playStart(force = true) },
+                    label = { Text(s.soundStart) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { SoundFeedback.playStop(force = true) },
+                    label = { Text(s.soundStop) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { SoundFeedback.playNoSpeech(force = true) },
+                    label = { Text(s.soundNoSpeech) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { SoundFeedback.playNotFound(force = true) },
+                    label = { Text(s.soundNotFound) },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { SoundFeedback.playFound(force = true) },
+                    label = { Text(s.soundFound) },
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            SwitchRow(
                 label = s.ttsAnnouncements,
                 checked = settings.ttsAnnouncements,
                 onChange = { v -> PrefsStore.updateSettings { it.copy(ttsAnnouncements = v) } },
@@ -1250,13 +1336,54 @@ private fun SettingsTab(
             }
         }
 
-        // Updates & permissions
+        // Updates (SmartVoice TJ 1:1 implementation without notifications) & permissions
         SectionCard(title = s.updatesSection) {
             Text(
                 s.versionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted,
             )
+            Spacer(Modifier.height(4.dp))
+            SwitchRow(
+                label = s.autoCheckUpdates,
+                subtitle = s.autoCheckUpdatesHint,
+                checked = autoCheckUpdates,
+                onChange = { v -> AppUpdates.setAutoCheckEnabled(activity, v) },
+            )
+            if (downloadingUpdate) {
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CardHighlight),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = updateStatusText.ifBlank { s.downloadingInBackground },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { (downloadPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { AppUpdates.reopenProgress(activity) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(s.showDownloadProgress, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(onClick = { AppUpdates.cancelActiveDownload() }) {
+                                Text(s.cancel)
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Button(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.SystemUpdate, contentDescription = null)
@@ -1264,6 +1391,48 @@ private fun SettingsTab(
                 Text(s.checkUpdates)
             }
             Spacer(Modifier.height(8.dp))
+            if (hasPendingUpdate) {
+                Button(
+                    onClick = { AppUpdates.installSaved(activity) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
+                ) {
+                    Icon(Icons.Default.InstallMobile, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(s.installSavedUpdate)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { AppUpdates.installSaved(activity) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.InstallMobile, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(s.installSavedUpdate)
+                }
+            }
+            Text(
+                s.installSavedUpdateHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { PublicUpdateFiles.openFolder(activity) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(s.openUpdatesFolder)
+            }
+            Text(
+                s.openUpdatesFolderHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Spacer(Modifier.height(10.dp))
             OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) {
                 Text(s.grantPermissions)
             }

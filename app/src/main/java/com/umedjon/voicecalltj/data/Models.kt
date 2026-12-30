@@ -73,6 +73,7 @@ data class AppSettings(
     val dualModelRecognition: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val ttsAnnouncements: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
     val showDebugTranscripts: Boolean = true,
 )
 

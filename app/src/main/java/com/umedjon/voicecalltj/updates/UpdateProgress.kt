@@ -38,7 +38,7 @@ object UpdateProgress {
         val wholePercent = if (remaining == 0L) 100 else min(99, ((100.0 * clamped) / total).toInt())
         val percent = NumberFormat.getPercentInstance(Locale.getDefault()).format(wholePercent / 100.0)
         val base = when (lang()) {
-            "tg" -> "Боргирӣ ${formatSize(clamped)} аз ${formatSize(total)} — $percent\nМонида: ${formatSize(remaining)}"
+            "tg" -> "Боргирӣ ${formatSize(clamped)} аз ${formatSize(total)} — $percent\nБоқимонда: ${formatSize(remaining)}"
             "en" -> "Downloaded ${formatSize(clamped)} of ${formatSize(total)} — $percent\nRemaining ${formatSize(remaining)}"
             else -> "Скачано ${formatSize(clamped)} из ${formatSize(total)} — $percent\nОсталось ${formatSize(remaining)}"
         }

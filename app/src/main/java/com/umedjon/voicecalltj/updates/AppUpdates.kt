@@ -98,8 +98,39 @@ object AppUpdates {
     private val _activeDownloadUi = MutableStateFlow<Boolean>(false)
     val activeDownloadUi: StateFlow<Boolean> = _activeDownloadUi.asStateFlow()
 
+    private val _inBackgroundUi = MutableStateFlow(false)
+    val inBackgroundUi: StateFlow<Boolean> = _inBackgroundUi.asStateFlow()
+
+    private val _downloadPercentUi = MutableStateFlow(0)
+    val downloadPercentUi: StateFlow<Int> = _downloadPercentUi.asStateFlow()
+
+    private val _hasPendingUpdate = MutableStateFlow(false)
+    val hasPendingUpdate: StateFlow<Boolean> = _hasPendingUpdate.asStateFlow()
+
     private val _uiStatusText = MutableStateFlow("")
     val uiStatusText: StateFlow<String> = _uiStatusText.asStateFlow()
+
+    private sealed interface BackgroundResult {
+        data class ReadyToInstall(val file: File) : BackgroundResult
+        data object SavedOnly : BackgroundResult
+        data class Cancelled(val kept: Boolean) : BackgroundResult
+        data class Error(val spec: UpdateInfo, val message: String, val kept: Boolean) : BackgroundResult
+    }
+
+    @Volatile private var pendingBackgroundResult: BackgroundResult? = null
+    @Volatile private var suppressAutoOffer: () -> Boolean = { false }
+
+    fun setSuppressAutoOffer(provider: () -> Boolean) {
+        suppressAutoOffer = provider
+    }
+
+    fun refreshPendingState(c: Context) {
+        val p = prefs(c)
+        val pendingCode = p.getLong("updates_pending_code", 0L)
+        val hasUri = !p.getString("updates_pending_uri", "").isNullOrEmpty() ||
+            !p.getString("updates_pending_path", "").isNullOrEmpty()
+        _hasPendingUpdate.value = hasUri && pendingCode > installedVersionCode(c)
+    }
 
     private val pollRunnable = Runnable {
         val a = host.get()
@@ -267,7 +298,19 @@ object AppUpdates {
         if (visits == null) visits = Visits(a)
         else visits!!.visible.add(a)
         _autoCheckEnabled.value = isAutoCheckEnabled(a)
-        worker.execute { cleanupInstalled(a.applicationContext) }
+        refreshPendingState(a)
+        worker.execute {
+            cleanupInstalled(a.applicationContext)
+            refreshPendingState(a.applicationContext)
+        }
+
+        val bgResult = pendingBackgroundResult
+        if (bgResult != null && !downloading.get()) {
+            pendingBackgroundResult = null
+            visits?.claim()
+            presentBackgroundResult(a, bgResult)
+            return
+        }
 
         if (awaitingInstallPermission) {
             visits?.claim()
@@ -290,6 +333,24 @@ object AppUpdates {
         if (!prefs(a).getBoolean(AUTO, DEFAULT_AUTO)) return
         offerCached(a)
         if (visits?.claim() == true) check(a, manual = false)
+    }
+
+    private fun presentBackgroundResult(a: Activity, result: BackgroundResult) {
+        when (result) {
+            is BackgroundResult.ReadyToInstall -> offerInstall(a, result.file)
+            is BackgroundResult.SavedOnly -> message(
+                a,
+                "APK сохранён",
+                "Файл находится в ${PublicUpdateFiles.FOLDER}. Установить его можно позже в разделе «Обновления».",
+            )
+            is BackgroundResult.Cancelled -> message(
+                a,
+                "Скачивание отменено",
+                if (result.kept) "Неполный файл сохранён. Вы сможете продолжить скачивание позже."
+                else "Вы сможете повторить скачивание позже.",
+            )
+            is BackgroundResult.Error -> downloadError(a, result.spec, result.message, result.kept)
+        }
     }
 
     private fun progressText(spec: UpdateInfo): String {
@@ -319,6 +380,7 @@ object AppUpdates {
     fun reopenProgress(a: Activity) {
         if (downloading.get() && downloadSpec != null) {
             inBackground = false
+            _inBackgroundUi.value = false
             showProgress(a, downloadSpec)
         }
     }
@@ -326,6 +388,7 @@ object AppUpdates {
     fun backgroundUnavailable() {
         main.post {
             inBackground = false
+            _inBackgroundUi.value = false
             val a = host.get()
             if (alive(a)) {
                 showProgress(a!!, downloadSpec)
@@ -348,6 +411,7 @@ object AppUpdates {
         }
         if (downloading.get()) {
             inBackground = false
+            _inBackgroundUi.value = false
             showProgress(a, downloadSpec)
             return
         }
@@ -366,49 +430,23 @@ object AppUpdates {
             if (a is UpdateActionActivity) a.finish()
             return
         }
-        if (!UpdateDownloadService.allowed(a)) {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIF_PERMISSION)
-                return
-            }
-            AlertDialog.Builder(a)
-                .setTitle("Разрешите уведомления о загрузке")
-                .setMessage("Чтобы видеть ход фонового скачивания и открыть установку, включите уведомления Диктовки TJ в настройках Android.")
-                .setPositiveButton("Открыть настройки") { _, _ ->
-                    runCatching {
-                        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName)
-                        a.startActivity(i)
-                    }.onFailure {
-                        message(a, "Уведомления", "Откройте настройки уведомлений Диктовки TJ в Android.")
-                    }
-                }
-                .setNegativeButton("Остаться в приложении", null)
-                .show()
-            return
-        }
+        // Without notification prompts or push notifications: start the quiet dataSync
+        // foreground service directly so download continues reliably in the background.
         runCatching {
             inBackground = true
+            _inBackgroundUi.value = true
             UpdateDownloadService.start(a)
             dismissProgress()
             if (a is UpdateActionActivity) a.finish()
         }.onFailure {
             inBackground = false
+            _inBackgroundUi.value = false
             message(a, "Фоновое скачивание недоступно", "Продолжите скачивание в открытом окне приложения.")
         }
     }
 
     fun notificationPermissionResult(a: Activity) {
-        if (downloading.get() && UpdateDownloadService.allowed(a)) background(a)
-        else if (downloading.get()) {
-            message(
-                a,
-                "Уведомления отключены",
-                "Скачивание продолжается в окне приложения. Для фонового режима разрешите уведомления.",
-            )
-        }
+        if (downloading.get()) background(a)
     }
 
     private fun downloadError(a: Activity?, spec: UpdateInfo, text: String, kept: Boolean) {
@@ -445,6 +483,7 @@ object AppUpdates {
 
     private fun offer(current: Activity, spec: UpdateInfo, manual: Boolean) {
         if (!foreground(current) || downloading.get()) return
+        if (!manual && suppressAutoOffer()) return
         if (!manual && visits != null && visits!!.offeredVisit == visits!!.visit && visits!!.offeredCode == spec.versionCode) return
         if (updateDialog?.isShowing == true) return
         visits?.let {
@@ -476,6 +515,7 @@ object AppUpdates {
         if (downloading.get()) {
             if (manual) {
                 inBackground = false
+                _inBackgroundUi.value = false
                 showProgress(a, downloadSpec)
             }
             return
@@ -508,7 +548,7 @@ object AppUpdates {
                 var candidate: UpdateInfo? = null
                 var text: String
                 if (bytes == null) {
-                    text = "Новая версия Диктовки TJ пока не опубликована."
+                    text = "Новая версия Голосовой вызов TJ пока не опубликована."
                     prefs(app).edit().remove(KEY_CACHED_JSON).remove(KEY_CACHED_AT).apply()
                 } else {
                     val json = String(bytes, StandardCharsets.UTF_8)
@@ -653,6 +693,7 @@ object AppUpdates {
         if (downloadSpec !== spec) return
         val pct = ((received * 100L) / spec.size).toInt().coerceIn(0, 100)
         val desc = progressText(spec)
+        _downloadPercentUi.value = pct
         _uiStatusText.value = desc
         progressBar?.progress = pct
         progressMessageView?.text = desc
@@ -676,6 +717,9 @@ object AppUpdates {
         host = WeakReference(a)
         downloadSpec = spec
         inBackground = false
+        _inBackgroundUi.value = false
+        _downloadPercentUi.value = 0
+        pendingBackgroundResult = null
         val cancel = AtomicBoolean(false)
         downloadCancel = cancel
         val networkCancel = UpdateTransport.Cancel()
@@ -784,23 +828,31 @@ object AppUpdates {
                     throw IOException("APK сохранён в ${PublicUpdateFiles.FOLDER}, но не удалось запомнить установку")
                 }
                 saved = true
+                _hasPendingUpdate.value = true
                 val verified = file
                 main.post {
                     if (downloadCancel !== cancel) return@post
                     dismissProgress()
+                    _downloadPercentUi.value = 100
                     _uiStatusText.value = "Обновление ${spec.versionName} скачано и проверено."
                     val current = host.get()
-                    if (inBackground) {
+                    val wasBackground = inBackground
+                    inBackground = false
+                    _inBackgroundUi.value = false
+                    if (wasBackground) {
                         UpdateDownloadService.finished(app, success = true, cancelled = false, detail = "")
-                        inBackground = false
+                        if (foreground(current)) {
+                            if (cancel.get()) presentBackgroundResult(current!!, BackgroundResult.SavedOnly)
+                            else presentBackgroundResult(current!!, BackgroundResult.ReadyToInstall(verified))
+                        } else {
+                            pendingBackgroundResult = if (cancel.get()) BackgroundResult.SavedOnly
+                            else BackgroundResult.ReadyToInstall(verified)
+                        }
                     } else if (alive(current)) {
                         if (cancel.get()) {
-                            message(
-                                current,
-                                "APK сохранён",
-                                "Файл находится в ${PublicUpdateFiles.FOLDER}. Установить его можно позже в разделе «Обновления».",
-                            )
+                            presentBackgroundResult(current!!, BackgroundResult.SavedOnly)
                         } else {
+                            TtsHelper.speak("Обновление скачано и проверено")
                             offerInstall(current!!, verified)
                         }
                     }
@@ -811,7 +863,11 @@ object AppUpdates {
                 main.post {
                     if (downloadCancel !== cancel) return@post
                     dismissProgress()
-                    if (inBackground) {
+                    val current = host.get()
+                    val wasBackground = inBackground
+                    inBackground = false
+                    _inBackgroundUi.value = false
+                    if (wasBackground) {
                         UpdateDownloadService.finished(
                             app,
                             success = false,
@@ -820,12 +876,15 @@ object AppUpdates {
                                 "Неполный файл сохранён. Скачивание можно продолжить в разделе «Обновления»."
                             } else error,
                         )
-                        inBackground = false
+                        val result = if (cancel.get()) BackgroundResult.Cancelled(kept)
+                        else BackgroundResult.Error(spec, error, kept)
+                        if (foreground(current)) presentBackgroundResult(current!!, result)
+                        else pendingBackgroundResult = result
                     } else if (cancel.get()) {
                         TtsHelper.speak("Скачивание отменено")
                         _uiStatusText.value = "Скачивание отменено"
                         message(
-                            host.get(),
+                            current,
                             "Скачивание отменено",
                             if (kept) "Неполный файл сохранён. Вы сможете продолжить скачивание позже."
                             else "Вы сможете повторить скачивание позже.",
@@ -833,7 +892,7 @@ object AppUpdates {
                     } else {
                         TtsHelper.speak("Не удалось скачать обновление")
                         _uiStatusText.value = error
-                        downloadError(host.get(), spec, error, kept)
+                        downloadError(current, spec, error, kept)
                     }
                 }
             } finally {
@@ -845,6 +904,7 @@ object AppUpdates {
                 downloadSpec = null
                 transferCancel = null
                 _activeDownloadUi.value = false
+                _inBackgroundUi.value = false
             }
         }
     }
@@ -889,11 +949,11 @@ object AppUpdates {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
         else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
         val apk = pm.getPackageArchiveInfo(file.absolutePath, flags)
-            ?: throw IOException("APK не является новым обновлением Диктовки TJ")
+            ?: throw IOException("APK не является новым обновлением Голосовой вызов TJ")
         val apkCode = if (Build.VERSION.SDK_INT >= 28) apk.longVersionCode
         else @Suppress("DEPRECATION") apk.versionCode.toLong()
         if (apk.packageName != c.packageName || apkCode != code || code <= installedVersionCode(c)) {
-            throw IOException("APK не является новым обновлением Диктовки TJ")
+            throw IOException("APK не является новым обновлением Голосовой вызов TJ")
         }
 
         val verifier = ApkVerifier.Builder(file)
@@ -927,6 +987,7 @@ object AppUpdates {
                 if (key.startsWith("updates_pending_")) e.remove(key)
             }
             e.commit()
+            _hasPendingUpdate.value = false
         }
     }
 
@@ -951,6 +1012,7 @@ object AppUpdates {
                 if (key.startsWith("updates_pending_")) e.remove(key)
             }
             e.commit()
+            _hasPendingUpdate.value = false
         }
     }
 
@@ -1020,7 +1082,7 @@ object AppUpdates {
         if (Build.VERSION.SDK_INT >= 26 && !a!!.packageManager.canRequestPackageInstalls()) {
             AlertDialog.Builder(a)
                 .setTitle("Разрешить установку обновления")
-                .setMessage("APK сохранён в ${PublicUpdateFiles.FOLDER}. Разрешите Диктовке TJ устанавливать приложения. После возвращения откроется системное окно установки.")
+                .setMessage("APK сохранён в ${PublicUpdateFiles.FOLDER}. Разрешите приложению «Голосовой вызов TJ» устанавливать приложения. После возвращения откроется системное окно установки.")
                 .setPositiveButton("Открыть настройки") { _, _ ->
                     runCatching {
                         awaitingInstallPermission = true

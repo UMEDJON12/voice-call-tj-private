@@ -75,9 +75,7 @@ class UpdateDownloadService : Service() {
         const val ACTION_CANCEL = "com.umedjon.voicecalltj.UPDATE_CANCEL"
 
         private const val CH_TRANSFER = "voice_call_tj_update_transfer"
-        private const val CH_RESULT = "voice_call_tj_update_result"
         private const val RUNNING_ID = 523601
-        private const val DONE_ID = 523602
 
         @Volatile private var active: UpdateDownloadService? = null
 
@@ -92,9 +90,6 @@ class UpdateDownloadService : Service() {
                         setSound(null, null)
                         enableVibration(false)
                     },
-                )
-                m.createNotificationChannel(
-                    NotificationChannel(CH_RESULT, "Результат скачивания обновления", NotificationManager.IMPORTANCE_DEFAULT),
                 )
             }
         }
@@ -158,27 +153,8 @@ class UpdateDownloadService : Service() {
         }
 
         fun finished(c: Context, success: Boolean, cancelled: Boolean, detail: String) {
-            runCatching {
-                ensureChannels(c)
-                val title = when {
-                    success -> "Обновление успешно скачано"
-                    cancelled -> "Скачивание отменено"
-                    else -> "Не удалось скачать обновление"
-                }
-                val text = if (success) "Нажмите для установки" else detail
-                val bigText = if (success) {
-                    "Обновление проверено и сохранено в ${PublicUpdateFiles.FOLDER}. Нажмите для установки."
-                } else detail
-                val n = Notification.Builder(c, CH_RESULT)
-                    .setSmallIcon(if (success) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
-                    .setContentTitle(title)
-                    .setContentText(text)
-                    .setStyle(Notification.BigTextStyle().bigText(bigText))
-                    .setAutoCancel(true)
-                    .setContentIntent(actionPendingIntent(c, if (success) ACTION_OPEN_INSTALL else ACTION_SHOW))
-                    .build()
-                manager(c).notify(DONE_ID, n)
-            }
+            // No completion notification (per user requirement: SmartVoice update flow without notifications).
+            // The result is presented directly inside the app via AppUpdates.
             val svc = active
             if (svc != null) {
                 active = null

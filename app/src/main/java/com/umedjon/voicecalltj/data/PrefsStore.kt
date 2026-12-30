@@ -23,6 +23,7 @@ object PrefsStore {
     private const val KEY_DUAL_MODEL = "dual_model"
     private const val KEY_VIBRATION = "vibration_enabled"
     private const val KEY_TTS = "tts_announcements"
+    private const val KEY_SOUND_EFFECTS = "sound_effects_enabled"
     private const val KEY_DEBUG = "show_debug_transcripts"
 
     private lateinit var prefs: SharedPreferences
@@ -48,6 +49,7 @@ object PrefsStore {
             dualModelRecognition = prefs.getBoolean(KEY_DUAL_MODEL, true),
             vibrationEnabled = prefs.getBoolean(KEY_VIBRATION, true),
             ttsAnnouncements = prefs.getBoolean(KEY_TTS, true),
+            soundEffectsEnabled = prefs.getBoolean(KEY_SOUND_EFFECTS, true),
             showDebugTranscripts = prefs.getBoolean(KEY_DEBUG, true),
         )
         _favorites.value = loadFavorites()
@@ -68,6 +70,7 @@ object PrefsStore {
             .putBoolean(KEY_DUAL_MODEL, next.dualModelRecognition)
             .putBoolean(KEY_VIBRATION, next.vibrationEnabled)
             .putBoolean(KEY_TTS, next.ttsAnnouncements)
+            .putBoolean(KEY_SOUND_EFFECTS, next.soundEffectsEnabled)
             .putBoolean(KEY_DEBUG, next.showDebugTranscripts)
             .apply()
     }
