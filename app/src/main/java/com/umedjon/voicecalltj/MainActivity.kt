@@ -1278,31 +1278,21 @@ private fun SettingsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
-                    selected = false,
-                    onClick = { SoundFeedback.playStart(force = true) },
-                    label = { Text(s.soundStart) },
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { SoundFeedback.playStop(force = true) },
-                    label = { Text(s.soundStop) },
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { SoundFeedback.playNoSpeech(force = true) },
-                    label = { Text(s.soundNoSpeech) },
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { SoundFeedback.playNotFound(force = true) },
-                    label = { Text(s.soundNotFound) },
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { SoundFeedback.playFound(force = true) },
-                    label = { Text(s.soundFound) },
-                )
+                OutlinedButton(onClick = { SoundFeedback.playStart(force = true) }) {
+                    Text(s.soundStart)
+                }
+                OutlinedButton(onClick = { SoundFeedback.playStop(force = true) }) {
+                    Text(s.soundStop)
+                }
+                OutlinedButton(onClick = { SoundFeedback.playNoSpeech(force = true) }) {
+                    Text(s.soundNoSpeech)
+                }
+                OutlinedButton(onClick = { SoundFeedback.playNotFound(force = true) }) {
+                    Text(s.soundNotFound)
+                }
+                OutlinedButton(onClick = { SoundFeedback.playFound(force = true) }) {
+                    Text(s.soundFound)
+                }
             }
             Spacer(Modifier.height(6.dp))
             SwitchRow(

@@ -9,7 +9,7 @@ import kotlin.math.abs
 
 class SoundFeedbackTest {
     @Test
-    fun allFiveCuesSynthesizeDistinctValidPcm() {
+    fun allFiveCuesSynthesizeDistinctValidPcmAndWav() {
         val cues = SoundFeedback.Cue.entries
         assertEquals(5, cues.size)
 
@@ -18,15 +18,21 @@ class SoundFeedbackTest {
             val segments = SoundFeedback.segmentsFor(cue)
             assertTrue("Empty segments for $cue", segments.isNotEmpty())
             val pcm = SoundFeedback.synthesize(segments)
-            assertTrue("PCM too short for $cue", pcm.size > 4_000)
+            assertTrue("PCM too short for $cue", pcm.size > 10_000)
 
             var maxAmp = 0
             for (s in pcm) {
                 val a = abs(s.toInt())
                 if (a > maxAmp) maxAmp = a
             }
-            assertTrue("PCM is silent for $cue", maxAmp > 2_000)
+            assertTrue("PCM is too quiet for $cue: $maxAmp", maxAmp > 15_000)
             assertTrue("PCM clips for $cue: $maxAmp", maxAmp <= Short.MAX_VALUE)
+
+            val wav = SoundFeedback.encodeWav(pcm)
+            assertEquals(44 + pcm.size * 2, wav.size)
+            assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+            assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+            assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
 
             val sig = segments.joinToString(",") { "${it.freqHz.toInt()}:${it.durationMs}" }
             assertTrue("Duplicate sound pattern for $cue", signatures.add(sig))
