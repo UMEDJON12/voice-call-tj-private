@@ -444,8 +444,8 @@ private fun VoiceCallScreen(
 
     LaunchedEffect(pendingAutoListen, hasMicPerm) {
         if (pendingAutoListen) {
-            onConsumeAutoListen()
             if (hasMicPerm) {
+                onConsumeAutoListen()
                 currentTab = 0
                 startVoiceRecognition()
             } else {
