@@ -16,6 +16,7 @@ object PrefsStore {
     private const val KEY_LANG = "app_lang"
     private const val KEY_DEFAULT_SIM = "default_sim"
     private const val KEY_SEARCH_SCOPE = "search_scope"
+    private const val KEY_INCLUDE_CALL_LOG = "include_call_log"
     private const val KEY_AUTO_LISTEN = "auto_listen_on_start"
     private const val KEY_AUTO_STOP = "auto_stop_silence"
     private const val KEY_SILENCE_MS = "silence_hangover_ms"
@@ -42,6 +43,7 @@ object PrefsStore {
             language = AppLang.fromCode(prefs.getString(KEY_LANG, systemLang.code)),
             defaultSim = SimChoice.fromValue(prefs.getInt(KEY_DEFAULT_SIM, SimChoice.ASK.value)),
             searchScope = SearchScope.fromCode(prefs.getString(KEY_SEARCH_SCOPE, SearchScope.BOTH.code)),
+            includeCallLog = prefs.getBoolean(KEY_INCLUDE_CALL_LOG, true),
             autoListenOnStart = prefs.getBoolean(KEY_AUTO_LISTEN, false),
             autoStopOnSilence = prefs.getBoolean(KEY_AUTO_STOP, true),
             silenceHangoverMs = prefs.getInt(KEY_SILENCE_MS, 900).coerceIn(500, 2000),
@@ -63,6 +65,7 @@ object PrefsStore {
             .putString(KEY_LANG, next.language.code)
             .putInt(KEY_DEFAULT_SIM, next.defaultSim.value)
             .putString(KEY_SEARCH_SCOPE, next.searchScope.code)
+            .putBoolean(KEY_INCLUDE_CALL_LOG, next.includeCallLog)
             .putBoolean(KEY_AUTO_LISTEN, next.autoListenOnStart)
             .putBoolean(KEY_AUTO_STOP, next.autoStopOnSilence)
             .putInt(KEY_SILENCE_MS, next.silenceHangoverMs)

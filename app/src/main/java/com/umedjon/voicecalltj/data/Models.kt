@@ -29,6 +29,16 @@ enum class SearchScope(val code: String) {
     }
 }
 
+enum class CallDirection { INCOMING, OUTGOING, MISSED, OTHER }
+
+data class CallLogEntry(
+    val id: String,
+    val name: String,
+    val phone: String,
+    val dateMillis: Long,
+    val direction: CallDirection,
+)
+
 data class FavoriteContact(
     val id: String,
     val name: String,
@@ -53,6 +63,9 @@ data class ContactMatch(
     val score: Int,
     val matchedBy: String,
     val preferredSim: SimChoice = SimChoice.ASK,
+    val isCallLog: Boolean = false,
+    val callDirection: CallDirection? = null,
+    val callDateMillis: Long = 0L,
 )
 
 data class SimSlotInfo(
@@ -66,6 +79,7 @@ data class AppSettings(
     val language: AppLang = AppLang.RU,
     val defaultSim: SimChoice = SimChoice.ASK,
     val searchScope: SearchScope = SearchScope.BOTH,
+    val includeCallLog: Boolean = true,
     val autoListenOnStart: Boolean = false,
     val autoStopOnSilence: Boolean = true,
     val silenceHangoverMs: Int = 900,

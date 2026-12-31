@@ -16,6 +16,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonAdd
@@ -84,6 +86,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,9 +94,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,10 +109,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.umedjon.voicecalltj.audio.SoundFeedback
 import com.umedjon.voicecalltj.audio.VoiceRecorder
+import com.umedjon.voicecalltj.contacts.CallLogRepository
 import com.umedjon.voicecalltj.contacts.ContactMatcher
 import com.umedjon.voicecalltj.contacts.ContactsRepository
 import com.umedjon.voicecalltj.contacts.SimHelper
 import com.umedjon.voicecalltj.data.AppLang
+import com.umedjon.voicecalltj.data.CallDirection
+import com.umedjon.voicecalltj.data.CallLogEntry
 import com.umedjon.voicecalltj.data.ContactMatch
 import com.umedjon.voicecalltj.data.DeviceContact
 import com.umedjon.voicecalltj.data.FavoriteContact
@@ -122,9 +131,17 @@ import com.umedjon.voicecalltj.tinyasr.TinyAsrModels
 import com.umedjon.voicecalltj.updates.AppUpdates
 import com.umedjon.voicecalltj.updates.PublicUpdateFiles
 import com.umedjon.voicecalltj.util.TtsHelper
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 private val AppBg = Color(0xFF0F172A)
 private val CardBg = Color(0xFF1E293B)
@@ -149,17 +166,38 @@ private enum class ListenPhase { IDLE, LISTENING, RECOGNIZING }
 
 class MainActivity : ComponentActivity() {
     private val recorder = VoiceRecorder()
+    private val dataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadLock = Any()
     private val deviceContacts = mutableStateOf<List<DeviceContact>>(emptyList())
+    private val callLogEntries = mutableStateOf<List<CallLogEntry>>(emptyList())
     private val simSlots = mutableStateOf<List<SimSlotInfo>>(emptyList())
     private val hasMicPerm = mutableStateOf(false)
     private val hasContactsPerm = mutableStateOf(false)
     private val hasCallPerm = mutableStateOf(false)
+    private val hasCallLogPerm = mutableStateOf(false)
     private val pendingAutoListen = mutableStateOf(false)
+
+    @Volatile
+    private var contactsLoadDeferred: CompletableDeferred<List<DeviceContact>>? = null
+
+    @Volatile
+    private var callLogsLoadDeferred: CompletableDeferred<List<CallLogEntry>>? = null
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         refreshPermissionsAndData()
+    }
+
+    private val callLogPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCallLogPerm.value = granted || isGranted(Manifest.permission.READ_CALL_LOG)
+        if (hasCallLogPerm.value && PrefsStore.settings.value.includeCallLog) {
+            loadCallLogsAsync()
+        } else if (!hasCallLogPerm.value) {
+            callLogEntries.value = emptyList()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,14 +217,18 @@ class MainActivity : ComponentActivity() {
                         activity = this,
                         recorder = recorder,
                         contacts = deviceContacts.value,
+                        callLogs = callLogEntries.value,
                         sims = simSlots.value,
                         hasMicPerm = hasMicPerm.value,
                         hasContactsPerm = hasContactsPerm.value,
                         hasCallPerm = hasCallPerm.value,
+                        hasCallLogPerm = hasCallLogPerm.value,
                         pendingAutoListen = pendingAutoListen.value,
                         onConsumeAutoListen = { pendingAutoListen.value = false },
                         onRequestPermissions = { requestAllPermissions() },
+                        onRequestCallLogPermission = { requestCallLogPermission() },
                         onReloadContacts = { loadDeviceContactsAsync() },
+                        onReloadCallLogs = { loadCallLogsAsync() },
                         onCheckUpdates = { AppUpdates.check(this, manual = true) },
                     )
                 }
@@ -204,6 +246,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        hasMicPerm.value = isGranted(Manifest.permission.RECORD_AUDIO)
+        hasContactsPerm.value = isGranted(Manifest.permission.READ_CONTACTS)
+        hasCallPerm.value = isGranted(Manifest.permission.CALL_PHONE)
+        hasCallLogPerm.value = isGranted(Manifest.permission.READ_CALL_LOG)
+        simSlots.value = SimHelper.listSims(this)
+        if (hasContactsPerm.value && deviceContacts.value.isEmpty() && contactsLoadDeferred?.isActive != true) {
+            loadDeviceContactsAsync()
+        } else if (!hasContactsPerm.value) {
+            deviceContacts.value = emptyList()
+        }
+        if (hasCallLogPerm.value && PrefsStore.settings.value.includeCallLog) {
+            if (callLogsLoadDeferred?.isActive != true) {
+                loadCallLogsAsync()
+            }
+        } else if (!hasCallLogPerm.value) {
+            callLogEntries.value = emptyList()
+        }
         AppUpdates.resumed(this)
     }
 
@@ -222,6 +281,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         AppUpdates.setSuppressAutoOffer { false }
         recorder.stop()
+        dataScope.cancel()
         AppUpdates.detach(this)
         super.onDestroy()
     }
@@ -235,17 +295,96 @@ class MainActivity : ComponentActivity() {
         hasMicPerm.value = isGranted(Manifest.permission.RECORD_AUDIO)
         hasContactsPerm.value = isGranted(Manifest.permission.READ_CONTACTS)
         hasCallPerm.value = isGranted(Manifest.permission.CALL_PHONE)
+        hasCallLogPerm.value = isGranted(Manifest.permission.READ_CALL_LOG)
         simSlots.value = SimHelper.listSims(this)
         if (hasContactsPerm.value) {
             loadDeviceContactsAsync()
+        } else {
+            deviceContacts.value = emptyList()
+        }
+        if (hasCallLogPerm.value && PrefsStore.settings.value.includeCallLog) {
+            loadCallLogsAsync()
+        } else if (!hasCallLogPerm.value) {
+            callLogEntries.value = emptyList()
         }
     }
 
-    private fun loadDeviceContactsAsync() {
-        Thread {
-            val loaded = ContactsRepository.loadContacts(this)
-            runOnUiThread { deviceContacts.value = loaded }
-        }.start()
+    private fun loadDeviceContactsAsync(): CompletableDeferred<List<DeviceContact>> {
+        val deferred = CompletableDeferred<List<DeviceContact>>()
+        synchronized(loadLock) {
+            contactsLoadDeferred = deferred
+        }
+        dataScope.launch {
+            try {
+                val loaded = runCatching { ContactsRepository.loadContacts(this@MainActivity) }
+                    .getOrDefault(emptyList())
+                withContext(Dispatchers.Main.immediate) {
+                    if (contactsLoadDeferred === deferred) {
+                        deviceContacts.value = loaded
+                    }
+                }
+                deferred.complete(loaded)
+            } finally {
+                if (!deferred.isCompleted) {
+                    deferred.cancel()
+                }
+            }
+        }
+        return deferred
+    }
+
+    private fun loadCallLogsAsync(): CompletableDeferred<List<CallLogEntry>> {
+        val deferred = CompletableDeferred<List<CallLogEntry>>()
+        synchronized(loadLock) {
+            callLogsLoadDeferred = deferred
+        }
+        dataScope.launch {
+            try {
+                val loaded = runCatching { CallLogRepository.loadRecentCalls(this@MainActivity) }
+                    .getOrDefault(emptyList())
+                withContext(Dispatchers.Main.immediate) {
+                    if (callLogsLoadDeferred === deferred) {
+                        callLogEntries.value = loaded
+                    }
+                }
+                deferred.complete(loaded)
+            } finally {
+                if (!deferred.isCompleted) {
+                    deferred.cancel()
+                }
+            }
+        }
+        return deferred
+    }
+
+    suspend fun ensureDataReadyForSearch(
+        includeCallLog: Boolean,
+    ): Pair<List<DeviceContact>, List<CallLogEntry>> = withContext(Dispatchers.IO) {
+        val contactsResult = if (hasContactsPerm.value) {
+            val inFlight = synchronized(loadLock) { contactsLoadDeferred }
+            when {
+                inFlight != null && !inFlight.isCompleted -> runCatching { inFlight.await() }.getOrDefault(deviceContacts.value)
+                deviceContacts.value.isNotEmpty() -> deviceContacts.value
+                inFlight != null -> runCatching { inFlight.await() }.getOrDefault(deviceContacts.value)
+                else -> runCatching { loadDeviceContactsAsync().await() }.getOrDefault(deviceContacts.value)
+            }
+        } else {
+            emptyList()
+        }
+
+        val callLogsResult = if (includeCallLog && hasCallLogPerm.value) {
+            val inFlight = synchronized(loadLock) { callLogsLoadDeferred }
+            when {
+                inFlight != null && !inFlight.isCompleted -> runCatching { inFlight.await() }.getOrDefault(callLogEntries.value)
+                callLogEntries.value.isNotEmpty() -> callLogEntries.value
+                inFlight != null -> runCatching { inFlight.await() }.getOrDefault(callLogEntries.value)
+                else -> runCatching { loadCallLogsAsync().await() }.getOrDefault(callLogEntries.value)
+            }
+        } else {
+            emptyList()
+        }
+
+        contactsResult to callLogsResult
     }
 
     private fun isGranted(permission: String): Boolean =
@@ -257,8 +396,13 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
         )
         permLauncher.launch(list)
+    }
+
+    private fun requestCallLogPermission() {
+        callLogPermLauncher.launch(Manifest.permission.READ_CALL_LOG)
     }
 }
 
@@ -267,14 +411,18 @@ private fun VoiceCallScreen(
     activity: MainActivity,
     recorder: VoiceRecorder,
     contacts: List<DeviceContact>,
+    callLogs: List<CallLogEntry>,
     sims: List<SimSlotInfo>,
     hasMicPerm: Boolean,
     hasContactsPerm: Boolean,
     hasCallPerm: Boolean,
+    hasCallLogPerm: Boolean,
     pendingAutoListen: Boolean,
     onConsumeAutoListen: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onRequestCallLogPermission: () -> Unit,
     onReloadContacts: () -> Unit,
+    onReloadCallLogs: () -> Unit,
     onCheckUpdates: () -> Unit,
 ) {
     val settings by PrefsStore.settings.collectAsState()
@@ -282,6 +430,10 @@ private fun VoiceCallScreen(
     val modelsState by TinyAsrModels.state.collectAsState()
     val s = remember(settings.language) { stringsFor(settings.language) }
     val scope = rememberCoroutineScope()
+
+    val latestContacts by rememberUpdatedState(contacts)
+    val latestCallLogs by rememberUpdatedState(callLogs)
+    val latestSims by rememberUpdatedState(sims)
 
     var currentTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -301,19 +453,20 @@ private fun VoiceCallScreen(
     }
 
     fun initiateCall(match: ContactMatch) {
+        val currentSims = latestSims
         val chosen = when {
             match.preferredSim != SimChoice.ASK -> match.preferredSim
             settings.defaultSim != SimChoice.ASK -> settings.defaultSim
-            sims.size == 1 -> SimChoice.SIM1
-            sims.size >= 2 -> {
+            currentSims.size == 1 -> SimChoice.SIM1
+            currentSims.size >= 2 -> {
                 pendingCallTarget = match
                 return
             }
             else -> SimChoice.ASK
         }
         val simText = when (chosen) {
-            SimChoice.SIM1 -> sims.getOrNull(0)?.displayName ?: s.sim1
-            SimChoice.SIM2 -> sims.getOrNull(1)?.displayName ?: s.sim2
+            SimChoice.SIM1 -> currentSims.getOrNull(0)?.displayName ?: s.sim1
+            SimChoice.SIM2 -> currentSims.getOrNull(1)?.displayName ?: s.sim2
             SimChoice.ASK -> ""
         }
         TtsHelper.speak(s.callingAnnounce(match.name, simText))
@@ -325,9 +478,10 @@ private fun VoiceCallScreen(
 
     fun executeCallWithSim(match: ContactMatch, simChoice: SimChoice) {
         pendingCallTarget = null
+        val currentSims = latestSims
         val label = when (simChoice) {
-            SimChoice.SIM1 -> sims.getOrNull(0)?.displayName ?: s.sim1
-            SimChoice.SIM2 -> sims.getOrNull(1)?.displayName ?: s.sim2
+            SimChoice.SIM1 -> currentSims.getOrNull(0)?.displayName ?: s.sim1
+            SimChoice.SIM2 -> currentSims.getOrNull(1)?.displayName ?: s.sim2
             SimChoice.ASK -> ""
         }
         TtsHelper.speak(s.callingAnnounce(match.name, label))
@@ -346,9 +500,11 @@ private fun VoiceCallScreen(
         matches = ContactMatcher.search(
             queries = listOf(q),
             favorites = favorites,
-            contacts = contacts,
+            contacts = latestContacts,
             scope = settings.searchScope,
             limit = 8,
+            callLogs = latestCallLogs,
+            includeCallLog = settings.includeCallLog,
         )
     }
 
@@ -421,12 +577,19 @@ private fun VoiceCallScreen(
                 return@launch
             }
 
+            val includeCallLog = settings.includeCallLog
+            val (readyContacts, readyCallLogs) = activity.ensureDataReadyForSearch(includeCallLog)
+            val searchContacts = readyContacts.ifEmpty { latestContacts }
+            val searchCallLogs = if (includeCallLog) readyCallLogs.ifEmpty { latestCallLogs } else emptyList()
+
             val found = ContactMatcher.search(
                 queries = queries,
                 favorites = favorites,
-                contacts = contacts,
+                contacts = searchContacts,
                 scope = settings.searchScope,
                 limit = 6,
+                callLogs = searchCallLogs,
+                includeCallLog = includeCallLog,
             )
             matches = found
             if (found.isEmpty()) {
@@ -438,6 +601,27 @@ private fun VoiceCallScreen(
                 TtsHelper.vibrate(60L)
                 SoundFeedback.playFound()
                 TtsHelper.speak(s.foundAnnounce(found.first().name, found.size))
+            }
+        }
+    }
+
+    LaunchedEffect(settings.includeCallLog, settings.searchScope, callLogs, contacts) {
+        if (searchQuery.isNotBlank()) {
+            runTextSearch(searchQuery)
+        } else {
+            val queries = lastResult?.uniqueTexts().orEmpty()
+            if (queries.isNotEmpty()) {
+                val updated = ContactMatcher.search(
+                    queries = queries,
+                    favorites = favorites,
+                    contacts = latestContacts,
+                    scope = settings.searchScope,
+                    limit = 6,
+                    callLogs = latestCallLogs,
+                    includeCallLog = settings.includeCallLog,
+                )
+                matches = updated
+                statusBanner = if (updated.isEmpty()) s.noMatches else ""
             }
         }
     }
@@ -587,9 +771,12 @@ private fun VoiceCallScreen(
                     modelsBusy = modelsState.busy,
                     modelsError = modelsState.error,
                     contactsCount = contacts.size,
+                    hasCallLogPerm = hasCallLogPerm,
                     onDownloadModels = { TinyAsrModels.downloadMissing() },
                     onCheckUpdates = onCheckUpdates,
                     onRequestPermissions = onRequestPermissions,
+                    onRequestCallLogPermission = onRequestCallLogPermission,
+                    onReloadCallLogs = onReloadCallLogs,
                 )
             }
         }
@@ -921,6 +1108,25 @@ private fun SearchTab(
     }
 }
 
+private fun formatCallDate(s: UiStrings, millis: Long): String {
+    if (millis <= 0L) return ""
+    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+    val now = Calendar.getInstance()
+    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+    if (cal.get(Calendar.YEAR) == now.get(Calendar.YEAR) &&
+        cal.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR)
+    ) {
+        return "${s.dateToday} $timeStr"
+    }
+    val yesterday = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+    if (cal.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
+        cal.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR)
+    ) {
+        return "${s.dateYesterday} $timeStr"
+    }
+    return SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(millis))
+}
+
 @Composable
 private fun MatchCard(
     s: UiStrings,
@@ -932,6 +1138,30 @@ private fun MatchCard(
         "alias" -> s.byAlias
         else -> s.byName
     }
+    val directionLabel = when (match.callDirection) {
+        CallDirection.INCOMING -> s.callIncoming
+        CallDirection.OUTGOING -> s.callOutgoing
+        CallDirection.MISSED -> s.callMissed
+        else -> ""
+    }
+    val dateLabel = if (match.isCallLog) formatCallDate(s, match.callDateMillis) else ""
+    val sourceBadge = when {
+        match.isFavorite -> s.badgeFavorite
+        match.isCallLog -> {
+            val details = listOf(directionLabel, dateLabel).filter { it.isNotBlank() }.joinToString(", ")
+            if (details.isNotBlank()) "${s.badgeCallLog} ($details)" else s.badgeCallLog
+        }
+        else -> s.badgeContact
+    }
+    val sameNameAndPhone = match.name.trim() == match.phone.trim()
+    val spokenDesc = buildList {
+        add(sourceBadge)
+        add(match.name)
+        if (!sameNameAndPhone) add(match.phone)
+        add("${s.matchedByPrefix} ${s.matchScore(match.score)} $reasonLabel")
+        add(s.call)
+    }.joinToString(", ")
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (match.isFavorite) CardHighlight else CardBg
@@ -940,8 +1170,9 @@ private fun MatchCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onCall)
-            .semantics {
-                contentDescription = "${match.name}, ${match.phone}, ${s.matchScore(match.score)}, ${s.call}"
+            .clearAndSetSemantics {
+                role = Role.Button
+                contentDescription = spokenDesc
             },
     ) {
         Row(
@@ -958,8 +1189,15 @@ private fun MatchCard(
                     if (match.isFavorite) {
                         Icon(
                             Icons.Default.Star,
-                            contentDescription = s.badgeFavorite,
+                            contentDescription = null,
                             tint = GoldStar,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else if (match.isCallLog) {
+                        Icon(
+                            Icons.Default.History,
+                            contentDescription = null,
+                            tint = Color(0xFF93C5FD),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -971,17 +1209,19 @@ private fun MatchCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (!sameNameAndPhone) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = match.phone,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color(0xFFCBD5E1),
+                    )
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = match.phone,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Color(0xFFCBD5E1),
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${if (match.isFavorite) s.badgeFavorite else s.badgeContact} • ${s.matchedByPrefix}: ${s.matchScore(match.score)} ($reasonLabel)",
+                    text = "$sourceBadge • ${s.matchedByPrefix}: ${s.matchScore(match.score)} ($reasonLabel)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF99F6E4),
+                    color = if (match.isCallLog) Color(0xFF93C5FD) else Color(0xFF99F6E4),
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -992,7 +1232,7 @@ private fun MatchCard(
                 modifier = Modifier.size(56.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
             ) {
-                Icon(Icons.Default.Call, contentDescription = s.call, modifier = Modifier.size(28.dp))
+                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(28.dp))
             }
         }
     }
@@ -1148,9 +1388,12 @@ private fun SettingsTab(
     modelsBusy: Boolean,
     modelsError: String,
     contactsCount: Int,
+    hasCallLogPerm: Boolean,
     onDownloadModels: () -> Unit,
     onCheckUpdates: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onRequestCallLogPermission: () -> Unit,
+    onReloadCallLogs: () -> Unit,
 ) {
     val settings by PrefsStore.settings.collectAsState()
     val autoCheckUpdates by AppUpdates.autoCheckEnabled.collectAsState()
@@ -1199,6 +1442,30 @@ private fun SettingsTab(
                         onClick = { PrefsStore.updateSettings { it.copy(searchScope = scopeOpt) } },
                         label = { Text(label) },
                     )
+                }
+                HorizontalDivider(color = Color(0xFF334155), modifier = Modifier.padding(vertical = 4.dp))
+                SwitchRow(
+                    label = s.includeCallLogLabel,
+                    subtitle = s.includeCallLogHint,
+                    checked = settings.includeCallLog,
+                    onChange = { v ->
+                        PrefsStore.updateSettings { it.copy(includeCallLog = v) }
+                        if (v) {
+                            if (hasCallLogPerm) {
+                                onReloadCallLogs()
+                            } else {
+                                onRequestCallLogPermission()
+                            }
+                        }
+                    },
+                )
+                if (settings.includeCallLog && !hasCallLogPerm) {
+                    OutlinedButton(
+                        onClick = onRequestCallLogPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(s.callLogPermissionMissing)
+                    }
                 }
                 Text(s.contactsCount(contactsCount), style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
@@ -1463,7 +1730,11 @@ private fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onChange(!checked) }
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onChange,
+            )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1474,7 +1745,7 @@ private fun SwitchRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
