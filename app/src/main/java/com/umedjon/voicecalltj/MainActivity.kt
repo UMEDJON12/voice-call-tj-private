@@ -113,6 +113,7 @@ import androidx.core.content.ContextCompat
 import com.umedjon.voicecalltj.audio.SoundFeedback
 import com.umedjon.voicecalltj.audio.VoiceRecorder
 import com.umedjon.voicecalltj.contacts.CallLogRepository
+import com.umedjon.voicecalltj.contacts.ContactDataAction
 import com.umedjon.voicecalltj.contacts.ContactMatcher
 import com.umedjon.voicecalltj.contacts.ContactsRepository
 import com.umedjon.voicecalltj.contacts.MessengerApp
@@ -560,7 +561,7 @@ private fun VoiceCallScreen(
                         MessengerApp.WHATSAPP -> MessengerHelper.openWhatsAppChat(
                             activity,
                             match.phone,
-                            links.waChatDataId,
+                            links.waChat,
                         )
                         MessengerApp.TELEGRAM -> MessengerHelper.openTelegramChat(
                             activity,
@@ -928,7 +929,7 @@ private fun VoiceCallScreen(
                     MessengerApp.WHATSAPP -> MessengerHelper.openWhatsAppChat(
                         activity,
                         target.phone,
-                        links.waChatDataId,
+                        links.waChat,
                     )
                     MessengerApp.TELEGRAM -> MessengerHelper.openTelegramChat(
                         activity,
@@ -940,27 +941,17 @@ private fun VoiceCallScreen(
                     TtsHelper.toast(s.messengerOpenFailed)
                 }
             },
-            onAudioCall = { dataId ->
+            onAudioCall = { action ->
                 pendingMessengerAction = null
-                val mime = if (app == MessengerApp.WHATSAPP) {
-                    MessengerHelper.MIME_WA_AUDIO
-                } else {
-                    MessengerHelper.MIME_TG_AUDIO
-                }
                 val chooser = if (app == MessengerApp.TELEGRAM) s.chooseTelegramApp else null
-                if (!MessengerHelper.startContactDataAction(activity, dataId, mime, chooser)) {
+                if (!MessengerHelper.startContactDataAction(activity, action, chooser)) {
                     TtsHelper.toast(s.messengerOpenFailed)
                 }
             },
-            onVideoCall = { dataId ->
+            onVideoCall = { action ->
                 pendingMessengerAction = null
-                val mime = if (app == MessengerApp.WHATSAPP) {
-                    MessengerHelper.MIME_WA_VIDEO
-                } else {
-                    MessengerHelper.MIME_TG_VIDEO
-                }
                 val chooser = if (app == MessengerApp.TELEGRAM) s.chooseTelegramApp else null
-                if (!MessengerHelper.startContactDataAction(activity, dataId, mime, chooser)) {
+                if (!MessengerHelper.startContactDataAction(activity, action, chooser)) {
                     TtsHelper.toast(s.messengerOpenFailed)
                 }
             },
@@ -1416,12 +1407,11 @@ private fun MatchCard(
         else -> s.badgeContact
     }
     val sameNameAndPhone = match.name.trim() == match.phone.trim()
-    val spokenDesc = buildList {
+    val infoDesc = buildList {
         add(sourceBadge)
         add(match.name)
         if (!sameNameAndPhone) add(match.phone)
         add("${s.matchedByPrefix} ${s.matchScore(match.score)} $reasonLabel")
-        add(s.call)
     }.joinToString(", ")
 
     Card(
@@ -1435,15 +1425,18 @@ private fun MatchCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onCall)
-                    .clearAndSetSemantics {
-                        role = Role.Button
-                        contentDescription = spokenDesc
-                    }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onCall)
+                        .clearAndSetSemantics {
+                            role = Role.Button
+                            contentDescription = infoDesc
+                        },
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1491,7 +1484,12 @@ private fun MatchCard(
                     onClick = onCall,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = TealAccent, contentColor = Color(0xFF042F2E)),
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "${s.call}, ${match.name}"
+                        },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                 ) {
                     Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(28.dp))
@@ -2068,13 +2066,13 @@ private fun MessengerActionDialog(
     links: MessengerContactLinks,
     onDismiss: () -> Unit,
     onOpenChat: () -> Unit,
-    onAudioCall: (Long) -> Unit,
-    onVideoCall: (Long) -> Unit,
+    onAudioCall: (ContactDataAction) -> Unit,
+    onVideoCall: (ContactDataAction) -> Unit,
 ) {
     val appTitle = if (app == MessengerApp.WHATSAPP) s.whatsapp else s.telegram
     val accent = if (app == MessengerApp.WHATSAPP) WhatsAppGreen else TelegramBlue
-    val audioDataId = if (app == MessengerApp.WHATSAPP) links.waAudioDataId else links.tgAudioDataId
-    val videoDataId = if (app == MessengerApp.WHATSAPP) links.waVideoDataId else links.tgVideoDataId
+    val audioAction = if (app == MessengerApp.WHATSAPP) links.waAudio else links.tgAudio
+    val videoAction = if (app == MessengerApp.WHATSAPP) links.waVideo else links.tgVideo
     val sameNameAndPhone = match.name.trim() == match.phone.trim()
 
     AlertDialog(
@@ -2097,9 +2095,9 @@ private fun MessengerActionDialog(
                     Spacer(Modifier.width(8.dp))
                     Text(s.openChat, style = MaterialTheme.typography.titleMedium)
                 }
-                if (audioDataId != null) {
+                if (audioAction != null) {
                     Button(
-                        onClick = { onAudioCall(audioDataId) },
+                        onClick = { onAudioCall(audioAction) },
                         colors = ButtonDefaults.buttonColors(containerColor = TealDeep, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) {
@@ -2108,9 +2106,9 @@ private fun MessengerActionDialog(
                         Text(s.audioCall, style = MaterialTheme.typography.titleMedium)
                     }
                 }
-                if (videoDataId != null) {
+                if (videoAction != null) {
                     Button(
-                        onClick = { onVideoCall(videoDataId) },
+                        onClick = { onVideoCall(videoAction) },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5), contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                     ) {

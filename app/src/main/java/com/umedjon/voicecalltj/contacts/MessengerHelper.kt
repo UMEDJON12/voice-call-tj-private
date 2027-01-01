@@ -15,17 +15,31 @@ enum class MessengerApp {
     TELEGRAM,
 }
 
+data class ContactDataAction(
+    val dataId: Long,
+    val mimeType: String,
+)
+
+enum class MessengerMimeSlot {
+    WA_CHAT,
+    WA_AUDIO,
+    WA_VIDEO,
+    TG_CHAT,
+    TG_AUDIO,
+    TG_VIDEO,
+}
+
 data class MessengerContactLinks(
-    val waChatDataId: Long? = null,
-    val waAudioDataId: Long? = null,
-    val waVideoDataId: Long? = null,
-    val tgChatDataId: Long? = null,
-    val tgAudioDataId: Long? = null,
-    val tgVideoDataId: Long? = null,
+    val waChat: ContactDataAction? = null,
+    val waAudio: ContactDataAction? = null,
+    val waVideo: ContactDataAction? = null,
+    val tgChat: ContactDataAction? = null,
+    val tgAudio: ContactDataAction? = null,
+    val tgVideo: ContactDataAction? = null,
 ) {
     fun hasCallActions(app: MessengerApp): Boolean = when (app) {
-        MessengerApp.WHATSAPP -> waAudioDataId != null || waVideoDataId != null
-        MessengerApp.TELEGRAM -> tgAudioDataId != null || tgVideoDataId != null
+        MessengerApp.WHATSAPP -> waAudio != null || waVideo != null
+        MessengerApp.TELEGRAM -> tgAudio != null || tgVideo != null
     }
 }
 
@@ -40,14 +54,42 @@ object MessengerHelper {
     private const val PKG_WHATSAPP = "com.whatsapp"
     private const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
 
-    private val ALL_MIMES = arrayOf(
-        MIME_WA_PROFILE,
-        MIME_WA_AUDIO,
-        MIME_WA_VIDEO,
-        MIME_TG_PROFILE,
-        MIME_TG_AUDIO,
-        MIME_TG_VIDEO,
+    private val MIME_LIKE_ARGS = arrayOf(
+        "%whatsapp%",
+        "%telegram%",
+        "%tjgram%",
+        "%challegram%",
+        "%blindgram%",
     )
+
+    private val MESSENGER_MIME_WHERE = MIME_LIKE_ARGS.joinToString(" OR ") {
+        "${ContactsContract.Data.MIMETYPE} LIKE ?"
+    }
+
+    fun classifyMessengerMime(mimeType: String): MessengerMimeSlot? {
+        val m = mimeType.lowercase()
+        return when {
+            "whatsapp" in m -> when {
+                "video" in m -> MessengerMimeSlot.WA_VIDEO
+                "voip" in m || "call" in m -> MessengerMimeSlot.WA_AUDIO
+                "profile" in m -> MessengerMimeSlot.WA_CHAT
+                else -> null
+            }
+            "telegram" in m || "tjgram" in m || "challegram" in m || "blindgram" in m -> when {
+                "video" in m -> MessengerMimeSlot.TG_VIDEO
+                "call" in m -> MessengerMimeSlot.TG_AUDIO
+                "profile" in m -> MessengerMimeSlot.TG_CHAT
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    internal fun matchesPhoneTail(value: String?, tail: String): Boolean {
+        if (value.isNullOrBlank() || tail.isEmpty()) return false
+        val digits = value.substringBefore('@').filter { it.isDigit() }
+        return digits.endsWith(tail)
+    }
 
     fun normalizePhoneForMessenger(rawPhone: String, defaultCountryCode: String = "992"): String {
         var digits = rawPhone.filter { it.isDigit() }
@@ -75,87 +117,145 @@ object MessengerHelper {
             context,
             Manifest.permission.READ_CONTACTS,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!granted || phone.isBlank()) return MessengerContactLinks()
+        val trimmedPhone = phone.trim()
+        if (!granted || trimmedPhone.isEmpty()) return MessengerContactLinks()
 
-        return runCatching {
-            val resolver = context.contentResolver
-            val contactIds = LinkedHashSet<String>()
-            val lookupUri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(phone.trim()),
-            )
-            resolver.query(
-                lookupUri,
-                arrayOf(ContactsContract.PhoneLookup.CONTACT_ID),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
-                while (cursor.moveToNext()) {
-                    if (idIdx >= 0) {
-                        val id = cursor.getString(idIdx)
-                        if (!id.isNullOrBlank()) contactIds.add(id)
+        val resolver = context.contentResolver
+        val normalized = normalizePhoneForMessenger(trimmedPhone)
+        val tail9 = if (normalized.length >= 7) normalized.takeLast(9) else ""
+
+        val lookupPhones = linkedSetOf(trimmedPhone)
+        if (normalized.isNotEmpty()) {
+            lookupPhones.add("+$normalized")
+        }
+
+        val contactIds = LinkedHashSet<String>()
+        for (lookupPhone in lookupPhones) {
+            runCatching {
+                val lookupUri = Uri.withAppendedPath(
+                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                    Uri.encode(lookupPhone),
+                )
+                resolver.query(
+                    lookupUri,
+                    arrayOf(ContactsContract.PhoneLookup.CONTACT_ID),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+                    while (cursor.moveToNext()) {
+                        if (idIdx >= 0) {
+                            val id = cursor.getString(idIdx)
+                            if (!id.isNullOrBlank()) contactIds.add(id)
+                        }
                     }
                 }
             }
+        }
 
-            if (contactIds.isEmpty()) return@runCatching MessengerContactLinks()
+        var waChat: ContactDataAction? = null
+        var waAudio: ContactDataAction? = null
+        var waVideo: ContactDataAction? = null
+        var tgChat: ContactDataAction? = null
+        var tgAudio: ContactDataAction? = null
+        var tgVideo: ContactDataAction? = null
 
-            val ids = contactIds.take(50)
-            val idPlaceholders = ids.joinToString(",") { "?" }
-            val mimePlaceholders = ALL_MIMES.joinToString(",") { "?" }
-            val selection = "${ContactsContract.Data.CONTACT_ID} IN ($idPlaceholders) AND " +
-                "${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)"
-            val selectionArgs = (ids + ALL_MIMES).toTypedArray()
+        fun fillSlot(dataId: Long, mime: String) {
+            val action = ContactDataAction(dataId = dataId, mimeType = mime)
+            when (classifyMessengerMime(mime)) {
+                MessengerMimeSlot.WA_CHAT -> if (waChat == null) waChat = action
+                MessengerMimeSlot.WA_AUDIO -> if (waAudio == null) waAudio = action
+                MessengerMimeSlot.WA_VIDEO -> if (waVideo == null) waVideo = action
+                MessengerMimeSlot.TG_CHAT -> if (tgChat == null) tgChat = action
+                MessengerMimeSlot.TG_AUDIO -> if (tgAudio == null) tgAudio = action
+                MessengerMimeSlot.TG_VIDEO -> if (tgVideo == null) tgVideo = action
+                null -> Unit
+            }
+        }
 
-            var waChat: Long? = null
-            var waAudio: Long? = null
-            var waVideo: Long? = null
-            var tgChat: Long? = null
-            var tgAudio: Long? = null
-            var tgVideo: Long? = null
+        // Проход 1: по CONTACT_ID из PhoneLookup (включая все поддерживаемые MIME и форки).
+        if (contactIds.isNotEmpty()) {
+            runCatching {
+                val ids = contactIds.take(50)
+                val idPlaceholders = ids.joinToString(",") { "?" }
+                val selection = "${ContactsContract.Data.CONTACT_ID} IN ($idPlaceholders) AND ($MESSENGER_MIME_WHERE)"
+                val selectionArgs = (ids + MIME_LIKE_ARGS).toTypedArray()
 
-            resolver.query(
-                ContactsContract.Data.CONTENT_URI,
-                arrayOf(ContactsContract.Data._ID, ContactsContract.Data.MIMETYPE),
-                selection,
-                selectionArgs,
-                null,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(ContactsContract.Data._ID)
-                val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
-                while (cursor.moveToNext()) {
-                    if (idIdx < 0 || mimeIdx < 0) continue
-                    val dataId = cursor.getLong(idIdx)
-                    when (cursor.getString(mimeIdx)) {
-                        MIME_WA_PROFILE -> if (waChat == null) waChat = dataId
-                        MIME_WA_AUDIO -> if (waAudio == null) waAudio = dataId
-                        MIME_WA_VIDEO -> if (waVideo == null) waVideo = dataId
-                        MIME_TG_PROFILE -> if (tgChat == null) tgChat = dataId
-                        MIME_TG_AUDIO -> if (tgAudio == null) tgAudio = dataId
-                        MIME_TG_VIDEO -> if (tgVideo == null) tgVideo = dataId
+                resolver.query(
+                    ContactsContract.Data.CONTENT_URI,
+                    arrayOf(ContactsContract.Data._ID, ContactsContract.Data.MIMETYPE),
+                    selection,
+                    selectionArgs,
+                    null,
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(ContactsContract.Data._ID)
+                    val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || mimeIdx < 0) continue
+                        val dataId = cursor.getLong(idIdx)
+                        val mime = cursor.getString(mimeIdx) ?: continue
+                        fillSlot(dataId, mime)
                     }
                 }
             }
+        }
 
-            MessengerContactLinks(
-                waChatDataId = waChat,
-                waAudioDataId = waAudio,
-                waVideoDataId = waVideo,
-                tgChatDataId = tgChat,
-                tgAudioDataId = tgAudio,
-                tgVideoDataId = tgVideo,
-            )
-        }.getOrDefault(MessengerContactLinks())
+        // Проход 2: фолбэк для несклеенных RawContact по хвосту номера в DATA1/DATA3.
+        val missingCallAction = waAudio == null || waVideo == null || tgAudio == null || tgVideo == null
+        if (tail9.isNotEmpty() && missingCallAction) {
+            runCatching {
+                val selection = "($MESSENGER_MIME_WHERE) AND " +
+                    "(${ContactsContract.Data.DATA1} LIKE ? OR ${ContactsContract.Data.DATA3} LIKE ?)"
+                val selectionArgs = MIME_LIKE_ARGS + arrayOf("%$tail9%", "%$tail9%")
+
+                resolver.query(
+                    ContactsContract.Data.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.Data._ID,
+                        ContactsContract.Data.MIMETYPE,
+                        ContactsContract.Data.DATA1,
+                        ContactsContract.Data.DATA3,
+                    ),
+                    selection,
+                    selectionArgs,
+                    null,
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(ContactsContract.Data._ID)
+                    val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                    val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                    val data3Idx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+                    while (cursor.moveToNext()) {
+                        if (idIdx < 0 || mimeIdx < 0) continue
+                        val data1 = if (data1Idx >= 0) cursor.getString(data1Idx) else null
+                        val data3 = if (data3Idx >= 0) cursor.getString(data3Idx) else null
+                        if (!matchesPhoneTail(data1, tail9) && !matchesPhoneTail(data3, tail9)) {
+                            continue
+                        }
+                        val dataId = cursor.getLong(idIdx)
+                        val mime = cursor.getString(mimeIdx) ?: continue
+                        fillSlot(dataId, mime)
+                    }
+                }
+            }
+        }
+
+        return MessengerContactLinks(
+            waChat = waChat,
+            waAudio = waAudio,
+            waVideo = waVideo,
+            tgChat = tgChat,
+            tgAudio = tgAudio,
+            tgVideo = tgVideo,
+        )
     }
 
-    fun openWhatsAppChat(context: Context, phone: String, chatDataId: Long?): Boolean {
-        if (chatDataId != null) {
+    fun openWhatsAppChat(context: Context, phone: String, chatAction: ContactDataAction?): Boolean {
+        if (chatAction != null) {
             val openedByData = runCatching {
-                val uri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, chatDataId)
+                val uri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, chatAction.dataId)
                 val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, MIME_WA_PROFILE)
+                    setDataAndType(uri, chatAction.mimeType)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
@@ -211,13 +311,12 @@ object MessengerHelper {
 
     fun startContactDataAction(
         context: Context,
-        dataId: Long,
-        mimeType: String,
+        action: ContactDataAction,
         chooserTitle: String? = null,
     ): Boolean = runCatching {
-        val uri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, dataId)
+        val uri = ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, action.dataId)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
+            setDataAndType(uri, action.mimeType)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val finalIntent = if (!chooserTitle.isNullOrBlank() && queryActivitiesCount(context.packageManager, intent) >= 1) {
