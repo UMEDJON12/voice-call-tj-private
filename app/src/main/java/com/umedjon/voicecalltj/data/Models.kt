@@ -89,6 +89,7 @@ data class AppSettings(
     val ttsAnnouncements: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
     val showDebugTranscripts: Boolean = true,
+    val showMessengerButtons: Boolean = true,
 )
 
 data class VoiceRecognitionResult(

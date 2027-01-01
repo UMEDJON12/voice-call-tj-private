@@ -26,6 +26,7 @@ object PrefsStore {
     private const val KEY_TTS = "tts_announcements"
     private const val KEY_SOUND_EFFECTS = "sound_effects_enabled"
     private const val KEY_DEBUG = "show_debug_transcripts"
+    private const val KEY_MESSENGER_BUTTONS = "show_messenger_buttons"
 
     private lateinit var prefs: SharedPreferences
 
@@ -53,6 +54,7 @@ object PrefsStore {
             ttsAnnouncements = prefs.getBoolean(KEY_TTS, true),
             soundEffectsEnabled = prefs.getBoolean(KEY_SOUND_EFFECTS, true),
             showDebugTranscripts = prefs.getBoolean(KEY_DEBUG, true),
+            showMessengerButtons = prefs.getBoolean(KEY_MESSENGER_BUTTONS, true),
         )
         _favorites.value = loadFavorites()
     }
@@ -75,6 +77,7 @@ object PrefsStore {
             .putBoolean(KEY_TTS, next.ttsAnnouncements)
             .putBoolean(KEY_SOUND_EFFECTS, next.soundEffectsEnabled)
             .putBoolean(KEY_DEBUG, next.showDebugTranscripts)
+            .putBoolean(KEY_MESSENGER_BUTTONS, next.showMessengerButtons)
             .apply()
     }
 

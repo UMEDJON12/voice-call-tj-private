@@ -38,6 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Clear
@@ -53,7 +56,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -112,6 +115,9 @@ import com.umedjon.voicecalltj.audio.VoiceRecorder
 import com.umedjon.voicecalltj.contacts.CallLogRepository
 import com.umedjon.voicecalltj.contacts.ContactMatcher
 import com.umedjon.voicecalltj.contacts.ContactsRepository
+import com.umedjon.voicecalltj.contacts.MessengerApp
+import com.umedjon.voicecalltj.contacts.MessengerContactLinks
+import com.umedjon.voicecalltj.contacts.MessengerHelper
 import com.umedjon.voicecalltj.contacts.SimHelper
 import com.umedjon.voicecalltj.data.AppLang
 import com.umedjon.voicecalltj.data.CallDirection
@@ -151,6 +157,10 @@ private val TealDeep = Color(0xFF0F766E)
 private val RedListen = Color(0xFFEF4444)
 private val GoldStar = Color(0xFFFBBF24)
 private val TextMuted = Color(0xFF94A3B8)
+private val WhatsAppGreen = Color(0xFF15803D)
+private val TelegramBlue = Color(0xFF0284C7)
+
+private const val KEY_STARTUP_PERM_REQUESTED = "startup_perm_requested"
 
 private val VoiceCallTheme = darkColorScheme(
     primary = TealAccent,
@@ -175,6 +185,10 @@ class MainActivity : ComponentActivity() {
     private val hasContactsPerm = mutableStateOf(false)
     private val hasCallPerm = mutableStateOf(false)
     private val hasCallLogPerm = mutableStateOf(false)
+    private val hasWhatsApp = mutableStateOf(false)
+    private val hasTelegram = mutableStateOf(false)
+    private val waitingForStartupPerms = mutableStateOf(false)
+    private var startupPermRequested = false
     private val pendingAutoListen = mutableStateOf(false)
 
     @Volatile
@@ -186,6 +200,7 @@ class MainActivity : ComponentActivity() {
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        waitingForStartupPerms.value = false
         refreshPermissionsAndData()
     }
 
@@ -202,10 +217,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startupPermRequested = savedInstanceState?.getBoolean(KEY_STARTUP_PERM_REQUESTED, false) ?: false
         PrefsStore.init(this)
         TtsHelper.init(this)
         SoundFeedback.init(this)
         refreshPermissionsAndData()
+        if (!startupPermRequested) {
+            val missing = missingStartupPermissions()
+            if (missing.isNotEmpty()) {
+                startupPermRequested = true
+                waitingForStartupPerms.value = true
+                window.decorView.post { permLauncher.launch(missing) }
+            }
+        }
         if (shouldAutoListen(intent) || PrefsStore.settings.value.autoListenOnStart) {
             pendingAutoListen.value = true
         }
@@ -223,6 +247,9 @@ class MainActivity : ComponentActivity() {
                         hasContactsPerm = hasContactsPerm.value,
                         hasCallPerm = hasCallPerm.value,
                         hasCallLogPerm = hasCallLogPerm.value,
+                        hasWhatsApp = hasWhatsApp.value,
+                        hasTelegram = hasTelegram.value,
+                        waitingForStartupPerms = waitingForStartupPerms.value,
                         pendingAutoListen = pendingAutoListen.value,
                         onConsumeAutoListen = { pendingAutoListen.value = false },
                         onRequestPermissions = { requestAllPermissions() },
@@ -234,6 +261,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_STARTUP_PERM_REQUESTED, startupPermRequested)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -250,6 +282,8 @@ class MainActivity : ComponentActivity() {
         hasContactsPerm.value = isGranted(Manifest.permission.READ_CONTACTS)
         hasCallPerm.value = isGranted(Manifest.permission.CALL_PHONE)
         hasCallLogPerm.value = isGranted(Manifest.permission.READ_CALL_LOG)
+        hasWhatsApp.value = MessengerHelper.isWhatsAppInstalled(this)
+        hasTelegram.value = MessengerHelper.isTelegramInstalled(this)
         simSlots.value = SimHelper.listSims(this)
         if (hasContactsPerm.value && deviceContacts.value.isEmpty() && contactsLoadDeferred?.isActive != true) {
             loadDeviceContactsAsync()
@@ -296,6 +330,8 @@ class MainActivity : ComponentActivity() {
         hasContactsPerm.value = isGranted(Manifest.permission.READ_CONTACTS)
         hasCallPerm.value = isGranted(Manifest.permission.CALL_PHONE)
         hasCallLogPerm.value = isGranted(Manifest.permission.READ_CALL_LOG)
+        hasWhatsApp.value = MessengerHelper.isWhatsAppInstalled(this)
+        hasTelegram.value = MessengerHelper.isTelegramInstalled(this)
         simSlots.value = SimHelper.listSims(this)
         if (hasContactsPerm.value) {
             loadDeviceContactsAsync()
@@ -390,6 +426,19 @@ class MainActivity : ComponentActivity() {
     private fun isGranted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
+    private fun missingStartupPermissions(): Array<String> {
+        val required = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.READ_PHONE_STATE)
+            if (PrefsStore.settings.value.includeCallLog) {
+                add(Manifest.permission.READ_CALL_LOG)
+            }
+        }
+        return required.filterNot { isGranted(it) }.toTypedArray()
+    }
+
     private fun requestAllPermissions() {
         val list = arrayOf(
             Manifest.permission.RECORD_AUDIO,
@@ -417,6 +466,9 @@ private fun VoiceCallScreen(
     hasContactsPerm: Boolean,
     hasCallPerm: Boolean,
     hasCallLogPerm: Boolean,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
+    waitingForStartupPerms: Boolean,
     pendingAutoListen: Boolean,
     onConsumeAutoListen: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -443,6 +495,8 @@ private fun VoiceCallScreen(
     var matches by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var statusBanner by remember { mutableStateOf("") }
     var pendingCallTarget by remember { mutableStateOf<ContactMatch?>(null) }
+    var pendingMessengerAction by remember { mutableStateOf<Triple<ContactMatch, MessengerApp, MessengerContactLinks>?>(null) }
+    var resolvingMessenger by remember { mutableStateOf(false) }
     var editingFavorite by remember { mutableStateOf<FavoriteContact?>(null) }
     var showFavoriteDialog by remember { mutableStateOf(false) }
     var showPhonebookPicker by remember { mutableStateOf(false) }
@@ -488,6 +542,39 @@ private fun VoiceCallScreen(
         val direct = SimHelper.placeCall(activity, match.phone, simChoice)
         if (!direct) {
             TtsHelper.toast(s.dialerFallbackNote, long = true)
+        }
+    }
+
+    fun openMessenger(match: ContactMatch, app: MessengerApp) {
+        if (resolvingMessenger) return
+        resolvingMessenger = true
+        scope.launch {
+            try {
+                val links = withContext(Dispatchers.IO) {
+                    MessengerHelper.resolveContactLinks(activity, match.phone)
+                }
+                if (links.hasCallActions(app)) {
+                    pendingMessengerAction = Triple(match, app, links)
+                } else {
+                    val opened = when (app) {
+                        MessengerApp.WHATSAPP -> MessengerHelper.openWhatsAppChat(
+                            activity,
+                            match.phone,
+                            links.waChatDataId,
+                        )
+                        MessengerApp.TELEGRAM -> MessengerHelper.openTelegramChat(
+                            activity,
+                            match.phone,
+                            s.chooseTelegramApp,
+                        )
+                    }
+                    if (!opened) {
+                        TtsHelper.toast(s.messengerOpenFailed)
+                    }
+                }
+            } finally {
+                resolvingMessenger = false
+            }
         }
     }
 
@@ -626,14 +713,13 @@ private fun VoiceCallScreen(
         }
     }
 
-    LaunchedEffect(pendingAutoListen, hasMicPerm) {
+    LaunchedEffect(pendingAutoListen, hasMicPerm, waitingForStartupPerms) {
+        if (waitingForStartupPerms) return@LaunchedEffect
         if (pendingAutoListen) {
+            onConsumeAutoListen()
             if (hasMicPerm) {
-                onConsumeAutoListen()
                 currentTab = 0
                 startVoiceRecognition()
-            } else {
-                onRequestPermissions()
             }
         }
     }
@@ -700,6 +786,9 @@ private fun VoiceCallScreen(
                     hasMicPerm = hasMicPerm,
                     hasContactsPerm = hasContactsPerm,
                     hasCallPerm = hasCallPerm,
+                    showMessengerButtons = settings.showMessengerButtons,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
                     onRequestPermissions = onRequestPermissions,
                     onMicClick = { startVoiceRecognition() },
                     onSearchChange = { runTextSearch(it) },
@@ -710,6 +799,7 @@ private fun VoiceCallScreen(
                         statusBanner = ""
                     },
                     onCallMatch = { initiateCall(it) },
+                    onMessengerMatch = { m, app -> openMessenger(m, app) },
                     onCallFavorite = { fav ->
                         initiateCall(
                             ContactMatch(
@@ -724,12 +814,30 @@ private fun VoiceCallScreen(
                             )
                         )
                     },
+                    onMessengerFavorite = { fav, app ->
+                        openMessenger(
+                            ContactMatch(
+                                id = "fav:${fav.id}",
+                                name = fav.name,
+                                phone = fav.phone,
+                                aliases = fav.aliases,
+                                isFavorite = true,
+                                score = 100,
+                                matchedBy = "name",
+                                preferredSim = fav.preferredSim,
+                            ),
+                            app,
+                        )
+                    },
                 )
 
                 1 -> FavoritesTab(
                     s = s,
                     favorites = favorites,
                     hasContactsPerm = hasContactsPerm,
+                    showMessengerButtons = settings.showMessengerButtons,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
                     onAddManual = {
                         editingFavorite = null
                         showFavoriteDialog = true
@@ -761,6 +869,21 @@ private fun VoiceCallScreen(
                             )
                         )
                     },
+                    onMessenger = { fav, app ->
+                        openMessenger(
+                            ContactMatch(
+                                id = "fav:${fav.id}",
+                                name = fav.name,
+                                phone = fav.phone,
+                                aliases = fav.aliases,
+                                isFavorite = true,
+                                score = 100,
+                                matchedBy = "name",
+                                preferredSim = fav.preferredSim,
+                            ),
+                            app,
+                        )
+                    },
                 )
 
                 2 -> SettingsTab(
@@ -789,6 +912,58 @@ private fun VoiceCallScreen(
             sims = sims,
             onDismiss = { pendingCallTarget = null },
             onPickSim = { simChoice -> executeCallWithSim(target, simChoice) },
+        )
+    }
+
+    pendingMessengerAction?.let { (target, app, links) ->
+        MessengerActionDialog(
+            s = s,
+            match = target,
+            app = app,
+            links = links,
+            onDismiss = { pendingMessengerAction = null },
+            onOpenChat = {
+                pendingMessengerAction = null
+                val opened = when (app) {
+                    MessengerApp.WHATSAPP -> MessengerHelper.openWhatsAppChat(
+                        activity,
+                        target.phone,
+                        links.waChatDataId,
+                    )
+                    MessengerApp.TELEGRAM -> MessengerHelper.openTelegramChat(
+                        activity,
+                        target.phone,
+                        s.chooseTelegramApp,
+                    )
+                }
+                if (!opened) {
+                    TtsHelper.toast(s.messengerOpenFailed)
+                }
+            },
+            onAudioCall = { dataId ->
+                pendingMessengerAction = null
+                val mime = if (app == MessengerApp.WHATSAPP) {
+                    MessengerHelper.MIME_WA_AUDIO
+                } else {
+                    MessengerHelper.MIME_TG_AUDIO
+                }
+                val chooser = if (app == MessengerApp.TELEGRAM) s.chooseTelegramApp else null
+                if (!MessengerHelper.startContactDataAction(activity, dataId, mime, chooser)) {
+                    TtsHelper.toast(s.messengerOpenFailed)
+                }
+            },
+            onVideoCall = { dataId ->
+                pendingMessengerAction = null
+                val mime = if (app == MessengerApp.WHATSAPP) {
+                    MessengerHelper.MIME_WA_VIDEO
+                } else {
+                    MessengerHelper.MIME_TG_VIDEO
+                }
+                val chooser = if (app == MessengerApp.TELEGRAM) s.chooseTelegramApp else null
+                if (!MessengerHelper.startContactDataAction(activity, dataId, mime, chooser)) {
+                    TtsHelper.toast(s.messengerOpenFailed)
+                }
+            },
         )
     }
 
@@ -848,12 +1023,17 @@ private fun SearchTab(
     hasMicPerm: Boolean,
     hasContactsPerm: Boolean,
     hasCallPerm: Boolean,
+    showMessengerButtons: Boolean,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
     onRequestPermissions: () -> Unit,
     onMicClick: () -> Unit,
     onSearchChange: (String) -> Unit,
     onClearResults: () -> Unit,
     onCallMatch: (ContactMatch) -> Unit,
+    onMessengerMatch: (ContactMatch, MessengerApp) -> Unit,
     onCallFavorite: (FavoriteContact) -> Unit,
+    onMessengerFavorite: (FavoriteContact, MessengerApp) -> Unit,
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "pulse")
     val pulseScale by pulseTransition.animateFloat(
@@ -938,7 +1118,15 @@ private fun SearchTab(
                 }
             }
             items(matches, key = { it.id }) { m ->
-                MatchCard(s = s, match = m, onCall = { onCallMatch(m) })
+                MatchCard(
+                    s = s,
+                    match = m,
+                    showMessengerButtons = showMessengerButtons,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
+                    onCall = { onCallMatch(m) },
+                    onMessenger = { app -> onMessengerMatch(m, app) },
+                )
             }
         }
 
@@ -1100,7 +1288,15 @@ private fun SearchTab(
                 )
             }
             items(favorites.take(10), key = { "qf:${it.id}" }) { fav ->
-                FavoriteQuickRow(s = s, fav = fav, onCall = { onCallFavorite(fav) })
+                FavoriteQuickRow(
+                    s = s,
+                    fav = fav,
+                    showMessengerButtons = showMessengerButtons,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
+                    onCall = { onCallFavorite(fav) },
+                    onMessenger = { app -> onMessengerFavorite(fav, app) },
+                )
             }
         }
 
@@ -1128,10 +1324,76 @@ private fun formatCallDate(s: UiStrings, millis: Long): String {
 }
 
 @Composable
+private fun MessengerButtonsRow(
+    s: UiStrings,
+    contactName: String,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
+    onMessenger: (MessengerApp) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (hasWhatsApp) {
+            val waDesc = "${s.whatsapp}, $contactName"
+            Button(
+                onClick = { onMessenger(MessengerApp.WHATSAPP) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WhatsAppGreen,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clearAndSetSemantics {
+                        role = Role.Button
+                        contentDescription = waDesc
+                    },
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.whatsapp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (hasTelegram) {
+            val tgDesc = "${s.telegram}, $contactName"
+            Button(
+                onClick = { onMessenger(MessengerApp.TELEGRAM) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TelegramBlue,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clearAndSetSemantics {
+                        role = Role.Button
+                        contentDescription = tgDesc
+                    },
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.telegram, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 private fun MatchCard(
     s: UiStrings,
     match: ContactMatch,
+    showMessengerButtons: Boolean,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
     onCall: () -> Unit,
+    onMessenger: (MessengerApp) -> Unit,
 ) {
     val reasonLabel = when (match.matchedBy) {
         "digits" -> s.byDigits
@@ -1167,72 +1429,83 @@ private fun MatchCard(
             containerColor = if (match.isFavorite) CardHighlight else CardBg
         ),
         shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onCall)
-            .clearAndSetSemantics {
-                role = Role.Button
-                contentDescription = spokenDesc
-            },
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (match.isFavorite) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = null,
-                            tint = GoldStar,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    } else if (match.isCallLog) {
-                        Icon(
-                            Icons.Default.History,
-                            contentDescription = null,
-                            tint = Color(0xFF93C5FD),
-                            modifier = Modifier.size(18.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onCall)
+                    .clearAndSetSemantics {
+                        role = Role.Button
+                        contentDescription = spokenDesc
+                    }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (match.isFavorite) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = null,
+                                tint = GoldStar,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else if (match.isCallLog) {
+                            Icon(
+                                Icons.Default.History,
+                                contentDescription = null,
+                                tint = Color(0xFF93C5FD),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = match.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = match.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!sameNameAndPhone) {
+                    if (!sameNameAndPhone) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = match.phone,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color(0xFFCBD5E1),
+                        )
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = match.phone,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color(0xFFCBD5E1),
+                        text = "$sourceBadge • ${s.matchedByPrefix}: ${s.matchScore(match.score)} ($reasonLabel)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (match.isCallLog) Color(0xFF93C5FD) else Color(0xFF99F6E4),
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "$sourceBadge • ${s.matchedByPrefix}: ${s.matchScore(match.score)} ($reasonLabel)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (match.isCallLog) Color(0xFF93C5FD) else Color(0xFF99F6E4),
-                )
+                Spacer(Modifier.width(12.dp))
+                Button(
+                    onClick = onCall,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = TealAccent, contentColor = Color(0xFF042F2E)),
+                    modifier = Modifier.size(56.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                ) {
+                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(28.dp))
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Button(
-                onClick = onCall,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = TealAccent, contentColor = Color(0xFF042F2E)),
-                modifier = Modifier.size(56.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-            ) {
-                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(28.dp))
+            if (showMessengerButtons && (hasWhatsApp || hasTelegram)) {
+                MessengerButtonsRow(
+                    s = s,
+                    contactName = match.name,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
+                    onMessenger = onMessenger,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
             }
         }
     }
@@ -1242,35 +1515,50 @@ private fun MatchCard(
 private fun FavoriteQuickRow(
     s: UiStrings,
     fav: FavoriteContact,
+    showMessengerButtons: Boolean,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
     onCall: () -> Unit,
+    onMessenger: (MessengerApp) -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardBg),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onCall),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Star, contentDescription = null, tint = GoldStar, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(fav.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (fav.aliases.isNotBlank()) "${fav.phone} • ${fav.aliases}" else fav.phone,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onCall)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Star, contentDescription = null, tint = GoldStar, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(fav.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (fav.aliases.isNotBlank()) "${fav.phone} • ${fav.aliases}" else fav.phone,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onCall) {
+                    Icon(Icons.Default.Call, contentDescription = s.call, tint = TealAccent)
+                }
             }
-            IconButton(onClick = onCall) {
-                Icon(Icons.Default.Call, contentDescription = s.call, tint = TealAccent)
+            if (showMessengerButtons && (hasWhatsApp || hasTelegram)) {
+                MessengerButtonsRow(
+                    s = s,
+                    contactName = fav.name,
+                    hasWhatsApp = hasWhatsApp,
+                    hasTelegram = hasTelegram,
+                    onMessenger = onMessenger,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
             }
         }
     }
@@ -1281,11 +1569,15 @@ private fun FavoritesTab(
     s: UiStrings,
     favorites: List<FavoriteContact>,
     hasContactsPerm: Boolean,
+    showMessengerButtons: Boolean,
+    hasWhatsApp: Boolean,
+    hasTelegram: Boolean,
     onAddManual: () -> Unit,
     onImportFromContacts: () -> Unit,
     onEdit: (FavoriteContact) -> Unit,
     onDelete: (FavoriteContact) -> Unit,
     onCall: (FavoriteContact) -> Unit,
+    onMessenger: (FavoriteContact, MessengerApp) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -1336,39 +1628,51 @@ private fun FavoritesTab(
                     colors = CardDefaults.cardColors(containerColor = CardBg),
                     shape = RoundedCornerShape(16.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onCall(fav) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(fav.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(fav.phone, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFCBD5E1))
-                            if (fav.aliases.isNotBlank()) {
-                                Text(
-                                    "${s.byAlias}: ${fav.aliases}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF5EEAD4),
-                                )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onCall(fav) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(fav.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(fav.phone, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFCBD5E1))
+                                if (fav.aliases.isNotBlank()) {
+                                    Text(
+                                        "${s.byAlias}: ${fav.aliases}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF5EEAD4),
+                                    )
+                                }
+                                if (fav.preferredSim != SimChoice.ASK) {
+                                    Text(
+                                        if (fav.preferredSim == SimChoice.SIM1) s.sim1 else s.sim2,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GoldStar,
+                                    )
+                                }
                             }
-                            if (fav.preferredSim != SimChoice.ASK) {
-                                Text(
-                                    if (fav.preferredSim == SimChoice.SIM1) s.sim1 else s.sim2,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GoldStar,
-                                )
+                            IconButton(onClick = { onEdit(fav) }) {
+                                Icon(Icons.Default.Edit, contentDescription = s.editFavorite)
+                            }
+                            IconButton(onClick = { onDelete(fav) }) {
+                                Icon(Icons.Default.Delete, contentDescription = s.delete, tint = Color(0xFFFCA5A5))
+                            }
+                            IconButton(onClick = { onCall(fav) }) {
+                                Icon(Icons.Default.Call, contentDescription = s.call, tint = TealAccent)
                             }
                         }
-                        IconButton(onClick = { onEdit(fav) }) {
-                            Icon(Icons.Default.Edit, contentDescription = s.editFavorite)
-                        }
-                        IconButton(onClick = { onDelete(fav) }) {
-                            Icon(Icons.Default.Delete, contentDescription = s.delete, tint = Color(0xFFFCA5A5))
-                        }
-                        IconButton(onClick = { onCall(fav) }) {
-                            Icon(Icons.Default.Call, contentDescription = s.call, tint = TealAccent)
+                        if (showMessengerButtons && (hasWhatsApp || hasTelegram)) {
+                            MessengerButtonsRow(
+                                s = s,
+                                contactName = fav.name,
+                                hasWhatsApp = hasWhatsApp,
+                                hasTelegram = hasTelegram,
+                                onMessenger = { app -> onMessenger(fav, app) },
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                            )
                         }
                     }
                 }
@@ -1467,6 +1771,13 @@ private fun SettingsTab(
                         Text(s.callLogPermissionMissing)
                     }
                 }
+                HorizontalDivider(color = Color(0xFF334155), modifier = Modifier.padding(vertical = 4.dp))
+                SwitchRow(
+                    label = s.messengerButtonsLabel,
+                    subtitle = s.messengerButtonsHint,
+                    checked = settings.showMessengerButtons,
+                    onChange = { v -> PrefsStore.updateSettings { it.copy(showMessengerButtons = v) } },
+                )
                 Text(s.contactsCount(contactsCount), style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
         }
@@ -1747,6 +2058,74 @@ private fun SwitchRow(
         Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = null)
     }
+}
+
+@Composable
+private fun MessengerActionDialog(
+    s: UiStrings,
+    match: ContactMatch,
+    app: MessengerApp,
+    links: MessengerContactLinks,
+    onDismiss: () -> Unit,
+    onOpenChat: () -> Unit,
+    onAudioCall: (Long) -> Unit,
+    onVideoCall: (Long) -> Unit,
+) {
+    val appTitle = if (app == MessengerApp.WHATSAPP) s.whatsapp else s.telegram
+    val accent = if (app == MessengerApp.WHATSAPP) WhatsAppGreen else TelegramBlue
+    val audioDataId = if (app == MessengerApp.WHATSAPP) links.waAudioDataId else links.tgAudioDataId
+    val videoDataId = if (app == MessengerApp.WHATSAPP) links.waVideoDataId else links.tgVideoDataId
+    val sameNameAndPhone = match.name.trim() == match.phone.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$appTitle\n${match.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!sameNameAndPhone) {
+                    Text(match.phone, color = TextMuted)
+                }
+                Button(
+                    onClick = onOpenChat,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
+                    Icon(
+                        if (app == MessengerApp.WHATSAPP) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(s.openChat, style = MaterialTheme.typography.titleMedium)
+                }
+                if (audioDataId != null) {
+                    Button(
+                        onClick = { onAudioCall(audioDataId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = TealDeep, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(s.audioCall, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                if (videoDataId != null) {
+                    Button(
+                        onClick = { onVideoCall(videoDataId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(s.videoCall, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        },
+    )
 }
 
 @Composable
